@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.39.0
+
+- Two people on one motorcycle: a hit that only hurt them before now knocks them off. Hit the one in front, and the one behind falls too.
+- The same on quads and jet skis, and for people in the open on boats and truck beds.
+- A pistol to the body of someone on a motorcycle shows: they are thrown to the side, and stay on.
+- A weapon that bounces off a car window stays down. Before, it could jump back up to the window.
+- Dents in cars show right at the hit.
+
+## 0.38.0
+
+- A gun you pick up is filled from your own ammo. Before, those rounds could be free.
+- The moment after a pick-up in which the magazine can't run empty ends with the first shot, and can't stay on any more.
+
+## 0.37.0
+
+- A throw only hits what it really meets. It no longer stops in the air beside someone, or above someone who lies on the ground: it flies on.
+- The weapon is at the body when it hits, not up to a meter in front of it.
+
 ## 0.36.0
 
 - After a hit the weapon drops at once. Before, it stood still in the air for a moment.

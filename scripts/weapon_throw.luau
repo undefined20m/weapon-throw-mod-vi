@@ -1,4 +1,4 @@
--- Weapon Throw 0.36.0 for GTA VI (game build 1.0.2.1), a Luau script for VISE 0.9.0 or newer.
+-- Weapon Throw 0.39.0 for GTA VI (game build 1.0.2.1), a Luau script for VISE 0.9.0 or newer.
 -- MIT licence, see weapon_throw/LICENSE.txt. The table of weapon names comes from Kerosene (MIT), see the same file.
 --
 --   Hold aim (right click / LT) and press T : throw the gun, bat or tool in your hands.
@@ -126,7 +126,7 @@ local SWING_FROM_S = 0.6 -- the throw itself comes at about 1.05 s of the animat
 local BLIND_MAX_S = 0.8 -- the same when the weapon in the hand can't be followed
 local PEOPLE_S = 0.15 -- how often the people around a flying weapon are listed again
 local PICK_PAD, PICK_M = "LB", 1.8 -- the game's own pick-up button on a controller, and from how far
-local REACH_M, AIMED_REACH_M = 0.9, 1.3 -- how close it must pass to hit someone; the one you aimed at
+local REACH_M, AIMED_REACH_M = 0.6, 1.0 -- how close to a body (head, back, legs) it must pass to hit someone; the one you aimed at
 local FORGET_M = 150.0
 local MAX_TRACKED = 8
 local YOURS_S = 90 -- what you carry this long after the game loads (or you switch character) is yours
@@ -373,6 +373,7 @@ type Thrown = {
     ly: number?,
     lz: number?,
     people: { string }?,
+    passing: { [string]: boolean }, -- whoever it can't bump into any more
     riders: { string }?, -- in or on a vehicle it flies towards
     smashed: string?, -- the car whose window it just broke
     through: { car: string, who: string, bone: number, at: number, sp: number, last: number? }?, -- inside that car, on its way to them
@@ -1195,10 +1196,25 @@ end
 
 local Cabin: any = { list = {}, LEFT = 90 } -- people in cars: behind their windows, and what a hit does to them; filled in further down
 
+-- On something you sit on, not in. The game's own question about the person says no when two people share a motorcycle
+-- (seen 20 Dec: three hits in a row did nothing), so the vehicle is asked too.
+function Cabin.bike(who: string): boolean
+    if call("PED::IS_PED_ON_ANY_BIKE", "h->b", who) == true then
+        return true
+    end
+    local on = call("PED::GET_VEHICLE_PED_IS_USING", "h,b->h", who, false)
+    local model = if exists(on) then call("ENTITY::GET_ENTITY_MODEL", "h->u64", on) else nil
+    if not model then
+        return false
+    end
+    return call("VEHICLE::IS_THIS_MODEL_A_BIKE", "u64->b", model) == true or call("VEHICLE::IS_THIS_MODEL_A_QUADBIKE", "u64->b", model) == true
+        or call("VEHICLE::_IS_THIS_MODEL_A_JETSKI", "u64->b", model) == true
+end
+
 -- Can something flying from here reach them? On foot and on a bike always; in a car only where nothing covers them
 -- (bodywork and glass both stop this look).
 local function exposed(x: number, y: number, z: number, ignore: string, who: string): boolean
-    if not in_vehicle(who) or call("PED::IS_PED_ON_ANY_BIKE", "h->b", who) == true then
+    if not in_vehicle(who) or Cabin.bike(who) then
         return true
     end
     for _, bone in { HEAD, CHEST } do
@@ -1292,7 +1308,7 @@ local function launch(ped: string, t: Thrown, x: number, y: number, z: number)
     local dx, dy, dz = t.tx - x, t.ty - y, t.tz - z
     local d = math.max(0.1, math.sqrt(dx * dx + dy * dy + dz * dz))
     t.sp, t.dx, t.dy, t.dz = cfg.speed, dx / d, dy / d, dz / d
-    if t.target and Cabin.sits(t.target) then
+    if t.target and in_vehicle(t.target) then
         Cabin.sets(t.target)
     end
     t.vx, t.vy, t.vz = t.dx * t.sp, t.dy * t.sp, t.dz * t.sp
@@ -1588,7 +1604,7 @@ end
 
 -- Someone in a car (a motorcycle is another matter: nothing covers them there).
 function Cabin.sits(who: string): boolean
-    return in_vehicle(who) and call("PED::IS_PED_ON_ANY_BIKE", "h->b", who) ~= true
+    return in_vehicle(who) and not Cabin.bike(who)
 end
 
 -- Head or chest: which of them a line passes closer to, how far from it, and how far along.
@@ -1716,15 +1732,27 @@ end
 
 -- The game loads a gun as soon as it is in your hand with nothing in the magazine, and has a move for it. A gun you pick
 -- up was loaded when you threw it: its magazine is filled from your ammo at once, and for a moment it needs no loading.
-Time.Load = { till = -9, seen = nil, weapon = 0, at = 0, mine = false }
+-- Filled first: while the magazine can't run empty, the game fills it without taking the rounds from you (read in its
+-- code, 0x1412E1F80). And that ends with the first pull of the trigger, so no shot is free either.
+Time.Load = { till = -9, seen = nil, weapon = 0, at = 0, mine = nil }
 
 function Time.Load.guard(ped: string, weapon: number)
+    Time.Load.open()
     Time.Load.till, Time.Load.weapon, Time.Load.at, Time.Load.seen = now() + 1.5, weapon, now(), nil
-    if not Time.Load.mine and call("WEAPON::_GET_PED_UNLIMITED_AMMO_CLIP", "h->b", ped) == false then
-        Time.Load.mine = true -- it was off: it goes off again afterwards
+    Time.Load.full = call("WEAPON::_REFILL_AMMO_IN_CURRENT_PED_WEAPON", "h->b", ped)
+    if call("WEAPON::_GET_PED_UNLIMITED_AMMO_CLIP", "h->b", ped) == false then
+        Time.Load.mine = ped -- it was off: it goes off again afterwards
         call("WEAPON::_SET_PED_INFINITE_AMMO_CLIP", "h,b->", ped, true)
     end
-    Time.Load.full = call("WEAPON::_REFILL_AMMO_IN_CURRENT_PED_WEAPON", "h->b", ped)
+end
+
+-- The magazine runs empty again like any other. For whoever it was: you may be playing someone else by now.
+function Time.Load.open()
+    local who = Time.Load.mine
+    Time.Load.mine = nil
+    if who and exists(who) then
+        call("WEAPON::_SET_PED_INFINITE_AMMO_CLIP", "h,b->", who, false)
+    end
 end
 
 function Time.Load.update(ped: string)
@@ -1734,12 +1762,12 @@ function Time.Load.update(ped: string)
     if not Time.Load.seen and call("PED::IS_PED_RELOADING", "h->b", ped) == true then
         Time.Load.seen = now() - Time.Load.at
     end
+    if Time.Load.mine and (Time.Load.mine ~= ped or vise.input.is_down("LMB") or vise.input.pad_is_down("RT")) then
+        Time.Load.open()
+    end
     if now() > Time.Load.till then
         Time.Load.till = -9
-        if Time.Load.mine then
-            Time.Load.mine = false
-            call("WEAPON::_SET_PED_INFINITE_AMMO_CLIP", "h,b->", ped, false)
-        end
+        Time.Load.open()
         note(string.format("loading: %s, magazine filled: %s", if Time.Load.seen then string.format("the game loads it after %.2f s", Time.Load.seen) else "no loading seen", tostring(Time.Load.full)))
     end
 end
@@ -1834,20 +1862,70 @@ function Dent.start(d: any, way: string): boolean
     return (call("VISE::_CREATE_OBJECT", "u64,v3,b->i32", Dent.BLOCK, ax, ay, az, true) or 0) ~= 0
 end
 
+-- Is the block there? Then it is hidden at once.
+function Dent.come(d: any): boolean
+    local h = Dent.find_block(d.ax, d.ay, d.az, 1.5)
+    if not h then
+        return false
+    end
+    d.block, d.came, d.fast, d.hid = h, now(), 0, now()
+    call("ENTITY::SET_ENTITY_VISIBLE", "h,b->", h, false)
+    call("PHYSICS::SET_DISABLE_BREAKING", "h,b->", h, true) -- its pieces could be seen
+    call("PHYSICS::SET_DISABLE_FRAG_DAMAGE", "h,b->", h, true)
+    call("ENTITY::SET_ENTITY_NO_COLLISION_ENTITY", "h,h,b->", h, state.ped, false)
+    call("ENTITY::SET_ENTITY_DYNAMIC", "h,b->", h, true)
+    call("PHYSICS::ACTIVATE_PHYSICS", "h->", h)
+    d.mass = call("ENTITY::_GET_ENTITY_MASS", "h->f32", h) or 0
+    return true
+end
+
+-- The block takes a moment to come and to be hidden, and the dent was late by that. So with a car in your sight it is
+-- fetched while your arm still swings, and waits high above the car.
+function Dent.prepare(ped: string)
+    local s = Dent.spare
+    if s then
+        s.began = now()
+        return
+    end
+    local cx, cy, cz = call("CAMERA::GET_GAMEPLAY_CAM_COORD", "->v3")
+    local rx, rz = camera_angles()
+    if cfg.dent <= 0 or Dent.bad == "block" or type(cx) ~= "number" or not rx then
+        return
+    end
+    local x, y, z, _, _, _, car = probe(cx, cy, cz, cx - math.sin(rz) * math.cos(rx) * 45, cy + math.cos(rz) * math.cos(rx) * 45, cz + math.sin(rx) * 45, ped, 4)
+    if not x or not exists(car) or call("ENTITY::IS_ENTITY_A_VEHICLE", "h->b", car) ~= true then
+        return
+    end
+    local ox, oy, oz = coords(car)
+    local d: any = { car = car, cx = ox, cy = oy, cz = oz, x = x, y = y, z = z, began = now() }
+    if ox and Dent.start(d, "block") then
+        Dent.spare = d
+    end
+end
+
+function Dent.hold(gone: boolean?)
+    local s = Dent.spare
+    if not s then
+        return
+    end
+    if gone or now() - s.began > 3 then -- no car was hit
+        if s.block then
+            Dent.remove(s.block)
+        else
+            table.insert(Dent.late, { x = s.ax, y = s.ay, z = s.az, at = now() })
+        end
+        Dent.spare = nil
+    elseif s.block or Dent.come(s) then
+        call("ENTITY::SET_ENTITY_COORDS_NO_OFFSET", "h,v3,b,b,b,f32->", s.block, s.ax, s.ay, s.az, false, false, false, 0.0)
+        set_velocity(s.block, 0, 0, 0)
+    end
+end
+
 -- Each frame while a way is on. True: it is done and can be judged.
 function Dent.step(d: any, way: string): boolean
     local age = now() - d.began
     if not d.block then
-        local h = Dent.find_block(d.ax, d.ay, d.az, 1.5)
-        if h then
-            d.block, d.came, d.fast, d.hid = h, now(), 0, now()
-            call("ENTITY::SET_ENTITY_VISIBLE", "h,b->", h, false)
-            call("PHYSICS::SET_DISABLE_BREAKING", "h,b->", h, true) -- its pieces could be seen
-            call("PHYSICS::SET_DISABLE_FRAG_DAMAGE", "h,b->", h, true)
-            call("ENTITY::SET_ENTITY_NO_COLLISION_ENTITY", "h,h,b->", h, state.ped, false)
-            call("ENTITY::SET_ENTITY_DYNAMIC", "h,b->", h, true)
-            call("PHYSICS::ACTIVATE_PHYSICS", "h->", h)
-            d.mass = call("ENTITY::_GET_ENTITY_MASS", "h->f32", h) or 0
+        if Dent.come(d) then
             call("PHYSICS::ACTIVATE_PHYSICS", "h->", d.car) -- a parked car sleeps: a knock does nothing to it then
         elseif age > 1.5 then
             d.how = "never came"
@@ -1867,8 +1945,12 @@ function Dent.step(d: any, way: string): boolean
             d.block = nil
             return true
         end
-        call("ENTITY::SET_ENTITY_COORDS_NO_OFFSET", "h,v3,b,b,b,f32->", d.block, x + d.nx * 0.75, y + d.ny * 0.75, z + d.nz * 0.75 + 0.1, false, false, false, 0.0)
+        local off = if d.thing then 0.55 else 0.75
+        call("ENTITY::SET_ENTITY_COORDS_NO_OFFSET", "h,v3,b,b,b,f32->", d.block, x + d.nx * off, y + d.ny * off, z + d.nz * off + 0.1, false, false, false, 0.0)
         call("ENTITY::SET_ENTITY_HEADING", "h,f32->", d.block, d.turn or 0)
+        if d.thing and exists(d.thing) then
+            call("ENTITY::SET_ENTITY_NO_COLLISION_ENTITY", "h,h,b->", d.thing, d.block, false) -- the weapon is still right there
+        end
         d.hid, d.came = nil, now()
     end
     if d.block and exists(d.block) then
@@ -1878,6 +1960,7 @@ function Dent.step(d: any, way: string): boolean
             if not d.near or now() - d.came < 0.04 then -- on its way
                 local far = math.max(dist(bx, by, bz, x, y, z), 0.01)
                 d.near = if far < 0.35 then now() else nil
+                d.first = d.first or d.near
                 local v = d.v
                 set_velocity(d.block, vx + (x - bx) / far * v, vy + (y - by) / far * v, vz + (z - bz) / far * v)
             end
@@ -1889,6 +1972,9 @@ function Dent.step(d: any, way: string): boolean
         end
         if now() - d.came > 0.35 or d.brief and d.near and now() - d.near > 0.07 then
             d.how = string.format("%.0f kg, up to %.1f m/s, %s the spot", d.mass, d.fast, if d.near then "reached" else "didn't reach")
+            if d.first and d.at then
+                d.how ..= string.format(" %.2f s after the hit%s", d.first - d.at, if d.ready then ", was ready" else "")
+            end
             Dent.remove(d.block)
             d.block = nil
             return true
@@ -1923,7 +2009,7 @@ function Dent.hit(t: Thrown, car: string)
     if #ways == 0 then
         return
     end
-    table.insert(Dent.list, { car = car, gun = t.weapon, ways = ways, n = 0, cx = cx, cy = cy, cz = cz, x = t.ix, y = t.iy, z = t.iz, nx = t.nx or -t.dx, ny = t.ny or -t.dy, nz = t.nz or -t.dz, dx = t.dx, dy = t.dy, dz = t.dz })
+    table.insert(Dent.list, { car = car, gun = t.weapon, thing = t.h, at = now(), ways = ways, n = 0, cx = cx, cy = cy, cz = cz, x = t.ix, y = t.iy, z = t.iz, nx = t.nx or -t.dx, ny = t.ny or -t.dy, nz = t.nz or -t.dz, dx = t.dx, dy = t.dy, dz = t.dz })
 end
 
 function Dent.normal(d: any)
@@ -1947,13 +2033,14 @@ function Dent.update()
             table.remove(Dent.late, i)
         end
     end
+    Dent.hold()
     for i = #Dent.list, 1, -1 do
         local d = Dent.list[i]
         local way = d.ways[d.n]
         if not exists(d.car) then
             Dent.remove(d.block)
             table.remove(Dent.list, i)
-        elseif way and d.began and not Dent.step(d, way) then
+        elseif way and d.began and not d.ended and not Dent.step(d, way) then
             continue
         else
             if way and d.skip then
@@ -1974,7 +2061,7 @@ function Dent.update()
                 end
             end
             d.n += 1
-            d.began, d.how = nil, nil
+            d.began, d.how, d.ended = nil, nil, nil
             way = d.ways[d.n]
             if not way then
                 Dent.normal(d)
@@ -1985,7 +2072,16 @@ function Dent.update()
                 d.marks = call("VEHICLE::_DOES_VEHICLE_HAVE_DAMAGE_DECALS", "h->b", d.car) == true
                 call("VEHICLE::_SET_VEHICLE_DEFORMATION_SCALE", "h,f32->", d.car, d.soft)
                 d.near, d.began = nil, now()
-                if not Dent.start(d, way) then
+                local s = Dent.spare
+                if s then
+                    Dent.spare = nil
+                    d.ax, d.ay, d.az, d.block, d.hid, d.came, d.fast, d.mass = s.ax, s.ay, s.az, s.block, s.hid, s.came, 0, s.mass
+                    d.ready = s.block ~= nil
+                    if d.block then
+                        call("PHYSICS::ACTIVATE_PHYSICS", "h->", d.car)
+                        d.ended = Dent.step(d, way)
+                    end
+                elseif not Dent.start(d, way) then
                     note("dent by " .. way .. ": not possible here")
                     d.began = nil
                     d.dents, d.body = 99, 99 -- nothing to judge: on to the next way
@@ -2056,8 +2152,8 @@ local function look_ahead(t: Thrown, x: number, y: number, z: number, far: numbe
             local bx, by, bz = bone_at(who, CHEST)
             if bx and exposed(x, y, z, t.h, who) then
                 local k = (bx - x) * t.dx + (by - y) * t.dy + (bz - z) * t.dz
-                if k > 0 and dist(bx, by, bz, x + t.dx * k, y + t.dy * k, z + t.dz * k) < REACH_M * cfg.reach then
-                    Cabin.enter(t, x, y, z, ent, { who }, REACH_M)
+                if k > 0 and dist(bx, by, bz, x + t.dx * k, y + t.dy * k, z + t.dz * k) < 0.9 * cfg.reach then
+                    Cabin.enter(t, x, y, z, ent, { who }, 0.9)
                     return -- it gets to them first
                 end
             end
@@ -2083,6 +2179,28 @@ local function bounce(t: Thrown)
     set_velocity(t.h, (t.dx - k * nx) * along + nx * back, (t.dy - k * ny) * along + ny * back, (t.dz - k * nz) * along + nz * back + (if nz > 0.5 then 0.8 * cfg.bounce else -DROP * 0.6))
 end
 
+-- The ground between two heights, looking through people and vehicles: what moves or can be climbed on isn't ground.
+function Cabin.ground(t: Thrown, x: number, y: number, from: number, to: number): number?
+    for _ = 1, 10 do
+        if from <= to then
+            return nil
+        end
+        local gx, _, gz, _, _, _, ent = probe(x, y, from, x, y, to, t.h, 4)
+        if not gx then
+            return nil
+        elseif not exists(ent) then
+            return gz
+        elseif call("ENTITY::IS_ENTITY_A_PED", "h->b", ent) == true then
+            from = gz - 0.05
+        elseif call("ENTITY::IS_ENTITY_A_VEHICLE", "h->b", ent) == true then
+            from = gz - 0.15
+        else
+            return gz
+        end
+    end
+    return nil
+end
+
 -- A gun is a lump of steel: after the first hit it drops and lies still, instead of hopping on like the game has it.
 local function calm_down(t: Thrown, x: number, y: number, z: number, dt: number)
     if not t.calm then
@@ -2096,27 +2214,21 @@ local function calm_down(t: Thrown, x: number, y: number, z: number, dt: number)
     if type(vx) ~= "number" then
         return
     end
-    if not t.floor_at then -- the ground below it, looking through people and the car it is in
-        local from = z + 0.1
+    if not t.floor_at then
         t.floor_at = { x, y }
-        for _ = 1, 6 do
-            local gx, _, gz, _, _, _, ent = probe(x, y, from, x, y, z - 25, t.h, 4)
-            if not gx then
-                break
-            elseif ent ~= t.no_car and not (exists(ent) and call("ENTITY::IS_ENTITY_A_PED", "h->b", ent) == true) then
-                t.floor = gz
-                break
-            end
-            from = gz - 0.05
-        end
+        t.floor = Cabin.ground(t, x, y, z + 0.1, z - 25)
     elseif t.floor and z < t.floor - 1.0 then
         local at = t.floor_at :: { number }
-        if math.sqrt((x - at[1]) ^ 2 + (y - at[2]) ^ 2) < 1.5 then -- it fell through the ground (seen once, 63 m/s): back up
+        -- Lower than the ground was: off the edge of something, or through the ground? Only if there is ground above it now.
+        if math.sqrt((x - at[1]) ^ 2 + (y - at[2]) ^ 2) < 1.5 and Cabin.ground(t, x, y, t.floor + 0.3, z + 0.1) then -- seen once, 63 m/s: back up
             note(string.format("it was %.1f m under the ground: put back", t.floor - z))
             call("ENTITY::SET_ENTITY_COORDS_NO_OFFSET", "h,v3,b,b,b,f32->", t.h, at[1], at[2], t.floor + 0.15, false, false, false, 0.0)
             set_velocity(t.h, 0, 0, 0)
+            t.floor = nil
+        else
+            t.floor_at = { x, y }
+            t.floor = Cabin.ground(t, x, y, z + 0.1, z - 25)
         end
-        t.floor = nil
         return
     end
     -- Right inside a head the game may put it to sleep: it hung there for a second (seen 19 Dec). Then it is made to fall.
@@ -2285,7 +2397,7 @@ local function release(ped: string, weapon: number, w: Windup?)
     local t: Thrown = {
         h = h, ped = ped, weapon = weapon, at = now(), landed = false, launched = nil, pushes = 0, hit = false, kept = kept, id = if kept then id else nil,
         vx = 0, vy = 0, vz = 0, sp = 0, dx = 0, dy = 0, dz = 0, straight = false, gone = 0, reach = 0,
-        touches = 0, vzp = 0, impacts = 0, ix = nil, iy = 0, iz = 0, nx = 0, ny = 0, nz = 0,
+        touches = 0, vzp = 0, passing = {}, impacts = 0, ix = nil, iy = 0, iz = 0, nx = 0, ny = 0, nz = 0,
         x = px, y = py, z = pz, tx = tx, ty = ty, tz = tz, speed = 0, rest = 0, target = aimed,
     }
     table.insert(state.thrown, t)
@@ -2368,6 +2480,7 @@ local function start_throw(ped: string)
         release(ped, weapon, nil)
         return
     end
+    Dent.prepare(ped)
     local dict, clip = style_of(ped)
     local _, rz = camera_angles()
     windup = {
@@ -2517,22 +2630,103 @@ local function people_near(ped: string, t: Thrown, x: number, y: number, z: numb
     return people
 end
 
+Body.cold = {} -- who is knocked out for good; the same list as further down
+
+function Body.lies(who: string): boolean
+    return Body.cold[who] ~= nil or dead(who) or call("PED::IS_PED_RAGDOLL", "h->b", who) == true
+end
+
+-- Where a straight way from a to b comes closest to somebody's body as it really is, standing or lying: how far off, the
+-- spot on the body, how far along the way (0 to 1), and whether that spot is the head.
+Body.BONES = { HEAD, CHEST, HIPS, KNEE, part_id("SKEL_L_Foot"), HIPS, part_id("SKEL_R_Calf"), part_id("SKEL_R_Foot") }
+function Body.near(who: string, ax: number, ay: number, az: number, bx: number, by: number, bz: number): (number?, number, number, number, number, boolean)
+    local sx, sy, sz = bx - ax, by - ay, bz - az
+    local len2 = math.max(sx * sx + sy * sy + sz * sz, 0.0001)
+    local best, ox, oy, oz, along, head = nil :: number?, 0, 0, 0, 1, false
+    local lx: number?, ly, lz, found = nil, 0, 0, 0
+    for i, bone in Body.BONES do
+        local x, y, z = bone_at(who, bone)
+        if x then
+            for j = if lx then 1 else 3, 3 do -- three spots from the last bone to this one
+                local px, py, pz = x, y, z
+                if lx and j < 3 then
+                    px, py, pz = lx + (x - lx) * j / 3, ly + (y - ly) * j / 3, lz + (z - lz) * j / 3
+                end
+                local k = math.clamp(((px - ax) * sx + (py - ay) * sy + (pz - az) * sz) / len2, 0, 1)
+                local d = dist(px, py, pz, ax + sx * k, ay + sy * k, az + sz * k)
+                if not best or d < best then
+                    best, ox, oy, oz, along, head = d, px, py, pz, k, i == 1
+                end
+            end
+            lx, ly, lz, found = x, y, z, found + 1
+        end
+    end
+    if found < 3 then -- too little to go by (an animal, say): as if they stood there
+        local x, y, z = coords(who)
+        for i = if x then 1 else 4, 3 do
+            local pz = z + 0.65 * (2 - i)
+            local k = math.clamp(((x - ax) * sx + (y - ay) * sy + (pz - az) * sz) / len2, 0, 1)
+            local d = dist(x, y, pz, ax + sx * k, ay + sy * k, az + sz * k)
+            if not best or d < best then
+                best, ox, oy, oz, along, head = d, x, y, pz, k, i == 1
+            end
+        end
+    end
+    return best, ox, oy, oz, along, head
+end
+
+-- It hits them: put right where it touches the body. At 31 m/s it is up to a metre short of it or past it in the one picture
+-- and the next, and would drop in the air there. Returns whether it is the head.
+function Body.touch(t: Thrown, who: string, x: number, y: number, z: number): boolean
+    local gap, bx, by, bz, k, head = Body.near(who, x - t.dx * 2, y - t.dy * 2, z - t.dz * 2, x + t.dx * 2, y + t.dy * 2, z + t.dz * 2)
+    local m = t.meet
+    if m and m.lies and t.lx then
+        gap, bx, by, bz, head = 0, t.lx, t.ly, t.lz, false -- the look ahead saw the very spot
+    end
+    if not gap then
+        return false
+    end
+    local tx, ty, tz = bx - t.dx * 0.18, by - t.dy * 0.18, bz - t.dz * 0.18
+    if not (m and m.lies) and gap > 0.02 then -- on the side it came past
+        local k4 = k * 4 - 2
+        local out = math.min(gap, 0.15) / gap
+        tx += (x + t.dx * k4 - bx) * out
+        ty += (y + t.dy * k4 - by) * out
+        tz += (z + t.dz * k4 - bz) * out
+    end
+    local far = dist(tx, ty, tz, x, y, z)
+    if far > 0.1 and far < 2.5 then
+        call("ENTITY::SET_ENTITY_COORDS_NO_OFFSET", "h,v3,b,b,b,f32->", t.h, tx, ty, tz, false, false, false, 0.0)
+    end
+    note(string.format("its path came %.2f m from the body (%s), put there: %.2f m", gap, if m and m.lies then "lying" elseif head then "the head" else "not the head", far))
+    return head and gap < 0.45
+end
+
 -- Someone within reach of the path from the last frame's spot to this one's.
 -- Also how far from them it is, and if it is past them already.
 local function find_hit(ped: string, t: Thrown, x: number, y: number, z: number): (string?, number, boolean)
     local best, best_d, past = nil, 99.0, false
-    local sx, sy = x - t.x, y - t.y
-    local len2 = sx * sx + sy * sy
+    local sx, sy, sz = x - t.x, y - t.y, z - t.z
+    local len2 = sx * sx + sy * sy + sz * sz
     for _, who in people_near(ped, t, x, y, z) do
         local qx, qy, qz = coords(who)
         if qx then
-            local k = if len2 > 0.0001 then math.clamp(((qx - t.x) * sx + (qy - t.y) * sy) / len2, 0, 1) else 1
-            local cx, cy, cz = t.x + sx * k, t.y + sy * k, t.z + (z - t.z) * k
-            local flat = math.sqrt((cx - qx) ^ 2 + (cy - qy) ^ 2)
-            t.closest = math.min(t.closest or 99, dist(cx, cy, cz, qx, qy, qz))
-            local reach = (if who == t.target then AIMED_REACH_M else REACH_M) * cfg.reach
-            if flat <= reach and flat < best_d and cz > qz - 1.25 and cz < qz + 1.25 and exposed(t.x, t.y, t.z, t.h, who) then
-                best, best_d, past = who, flat, k < 1
+            local k = if len2 > 0.0001 then math.clamp(((qx - t.x) * sx + (qy - t.y) * sy + (qz - t.z) * sz) / len2, 0, 1) else 1
+            local far = dist(t.x + sx * k, t.y + sy * k, t.z + sz * k, qx, qy, qz)
+            t.closest = math.min(t.closest or 99, far)
+            if far < 2.2 then
+                if not t.passing[who] then -- bumping into each other would fling both: the push is up to strike()
+                    t.passing[who] = true
+                    call("ENTITY::SET_ENTITY_NO_COLLISION_ENTITY", "h,h,b->", t.h, who, false)
+                end
+                local gap, _, _, _, along = Body.near(who, t.x, t.y, t.z, x, y, z)
+                local reach = if who == t.target then AIMED_REACH_M else REACH_M
+                if Body.lies(who) then
+                    reach *= 0.6 -- flat on the ground: it flies over them
+                end
+                if gap and gap <= reach * cfg.reach and gap < best_d and exposed(t.x, t.y, t.z, t.h, who) then
+                    best, best_d, past = who, gap, along < 1
+                end
             end
         end
     end
@@ -2614,7 +2808,7 @@ end
 -- Knocked out for good: the game's own knockout, which leaves them 10 health. Its number is how much longer than usual
 -- they lie there, in ms (read in the game's code, 0x1446952F0; the switch after it only picks another pose).
 local KO_MS = 600000
-local cold: { [string]: { at: number, tries: number, told: boolean } } = {}
+local cold: { [string]: { at: number, tries: number, told: boolean } } = Body.cold
 
 local function knock_out(who: string)
     local c = cold[who] or { at = 0, tries = 0, told = false }
@@ -2928,6 +3122,11 @@ function Soft.update_falls(ped: string)
                     call("PED::KNOCK_PED_OFF_VEHICLE", "h->", f.who)
                 end
                 let_go_of(f.who, "relax", f.lie * 1000)
+            elseif f.rider and f.again and not f.taken and age > 0.4 and in_vehicle(f.who) and not dead(f.who) then
+                f.taken = true
+                note("the game wouldn't let them fall off: taken off")
+                call("TASK::CLEAR_PED_TASKS_IMMEDIATELY", "h,b,b->", f.who, false, false)
+                let_go_of(f.who, "relax", f.lie * 1000)
             end
             if not f.stiff and not f.limp_at and not f.stumbles and not f.rider and f.limp and age > 0.05 and age < 1.2
                 and now() - f.try_at > 0.06 and not dead(f.who) then
@@ -3149,10 +3348,6 @@ local function fate_of(who: string, weapon: number, head: boolean, kind: number,
     return "up"
 end
 
-function Body.lies(who: string): boolean
-    return cold[who] ~= nil or dead(who) or call("PED::IS_PED_RAGDOLL", "h->b", who) == true
-end
-
 -- The weapon is about to touch someone lying there. Alive: a hit like any other. Dead: only the body moves.
 function Body.met(t: Thrown, who: string, x: number, y: number, z: number)
     if t.hit or t.meet or who == t.ped or in_vehicle(who) or not Body.lies(who) then
@@ -3172,12 +3367,13 @@ function Body.met(t: Thrown, who: string, x: number, y: number, z: number)
     sound(t.h, t.weapon)
     Body.jolt(t, who)
     local dx, dy = t.dx, t.dy
+    call("ENTITY::SET_ENTITY_COORDS_NO_OFFSET", "h,v3,b,b,b,f32->", t.h, x - dx * 0.25, y - dy * 0.25, z - t.dz * 0.25, false, false, false, 0.0)
     end_straight(t)
     t.calm = now()
     if stiff then
         set_velocity(t.h, dx * 5, dy * 5, -2) -- it has to touch: that wakes the body
     else
-        set_velocity(t.h, -dx * 0.3, -dy * 0.3, 0.2)
+        set_velocity(t.h, -dx * 0.5, -dy * 0.5, -DROP)
     end
 end
 
@@ -3321,7 +3517,8 @@ local function strike(ped: string, t: Thrown, who: string)
         sound(t.h, t.weapon)
         miss = head_miss(t, who, hx, hy, hz)
         local _, _, middle = coords(who)
-        head = if t.through then t.through.bone == HEAD elseif miss then miss < HEAD_M else hz - middle > 0.5
+        local at_head = not t.through and Body.touch(t, who, hx, hy, hz)
+        head = if t.through then t.through.bone == HEAD elseif miss then miss < HEAD_M or at_head else hz - middle > 0.5
         local px, py, pz = coords(ped)
         if head and px and dist(px, py, pz, hx, hy, hz) < 15 then
             for _ = 1, cfg.head_loud do -- the same sound on top of itself: there is no volume to set
@@ -3341,11 +3538,16 @@ local function strike(ped: string, t: Thrown, who: string)
     local person = call("PERSCHAR::_GET_PERSCHAR_INFO_HASH", "h->u32", who)
     local partner = person == LUCIA or person == JASON
     local fate = if partner then "up" else fate_of(who, t.weapon, head, kind, before, damage, strong)
+    local seated = in_vehicle(who)
+    local bike = seated and Cabin.bike(who)
+    -- Nothing in between (no window either) and no car seat: a boat, the back of a truck. They fall out like off a bike.
+    local rider = bike or seated and not t.through and not Cabin.in_car(who)
+    local mount = if rider then call("PED::GET_VEHICLE_PED_IS_USING", "h,b->h", who, false) else nil
     local light = not lay and SMALL[t.weapon] == true and not head and cfg.small ~= FALL and fate == "up" -- a pistol to the body only makes them stumble
     if light or kind >= 1 and kind <= 6 then -- only "dead" kills
         damage = math.clamp(before - BODY_LEFT, 0, damage)
     end
-    if fate ~= "dead" and before > Cabin.LEFT and Cabin.sits(who) then
+    if fate ~= "dead" and before > Cabin.LEFT and seated and not rider then
         -- Below about 50 health a driver goes into the game's own badly hurt state: they bleed to death in their seat, and no
         -- other move can play (measured 20 Dec). The first hit leaves them above that; the next one may do it.
         damage = math.clamp(before - Cabin.LEFT, 0, damage)
@@ -3357,22 +3559,20 @@ local function strike(ped: string, t: Thrown, who: string)
     if not lay then
         call("AUDIO::PLAY_PAIN", "h,i32,f32,b,b->", who, 1, 0.0, false, false)
     end
-    local seated = in_vehicle(who)
-    local rider = seated and call("PED::IS_PED_ON_ANY_BIKE", "h->b", who) == true
     local how = "pushed"
     if seated and (light or not rider or partner) then
-        how = if rider then "stays on the bike" else "in their seat"
+        how = if bike then "stays on the bike" else "in their seat"
         if fate == "nap" then
             lie = math.max(cfg.nap * (0.4 + 1.2 * math.random()), cfg.down)
         end
-        local seat = if rider then nil else Cabin.hit(who, if partner then "up" else fate, head, light or partner, lie, dx, dy, kind)
+        local seat = if rider and fate == "dead" then nil else Cabin.hit(who, if partner then "up" else fate, head, light or partner, lie, dx, dy, kind)
         if fate == "dead" then
             set_health(who, 0, ped)
         elseif fate ~= "up" and not seat then
             fate = "up" -- nobody is knocked out on a bike, or where the game has no move for it
         end
         if seat then
-            how = seat
+            how = if bike then "stays on the bike, flinches" else seat
         elseif hx then
             call("PED::_TRIGGER_PED_FLINCH_AT_COORD", "h,v3,i32->", who, hx, hy, hz, 3)
         end
@@ -3383,7 +3583,20 @@ local function strike(ped: string, t: Thrown, who: string)
         if fate == "nap" then
             lie = math.max(cfg.nap * (0.4 + 1.2 * math.random()), cfg.down)
         end
+        -- The one who steers falls: whoever sits behind them on the bike goes down too, unhurt.
+        local behind = if bike and exists(mount) and call("VEHICLE::GET_PED_IN_VEHICLE_SEAT", "h,i32->h", mount, -1) == who
+            then call("VEHICLE::GET_PED_IN_VEHICLE_SEAT", "h,i32->h", mount, 0) else nil
         how = Soft.knock(who, before - damage, dx, dy, if head then "head" else "body", rider, t.weapon, fate, lie)
+        if rider and not bike then
+            how = string.gsub(how, "off the bike", "out of their seat")
+        end
+        if type(behind) == "string" and can_hit(ped, behind) then
+            local p2, k2 = call("PERSCHAR::_GET_PERSCHAR_INFO_HASH", "h->u32", behind), call("ENTITY::GET_ENTITY_POPULATION_TYPE", "h->u32", behind) or 0
+            if p2 ~= LUCIA and p2 ~= JASON and k2 >= 1 and k2 <= 6 then
+                note("the one behind them falls too: " .. Soft.knock(behind, health(behind), dx, dy, "body", true, t.weapon, "up", math.max(cfg.down, 1.5)))
+                expect_answer(behind, k2, nil)
+            end
+        end
         if lay then
             Body.jolt(t, who)
         end
@@ -3420,8 +3633,13 @@ do
     local SEATS = { [-1] = "front_left", [0] = "front_right", [1] = "rear_left", [2] = "rear_right" }
     local MOVE = "gameplay@flinch@vehicles@car@in_seat@standard@default@front_left@normal@"
 
-    local function seat_of(who: string): (number?, string?)
+    local ON_BIKE = "gameplay@vehicles@motorbike@in_seat@sport_bike@default@"
+
+    local function seat_of(who: string): (number?, string?, boolean?)
         local car = call("PED::GET_VEHICLE_PED_IS_USING", "h,b->h", who, false)
+        if exists(car) and Cabin.bike(who) then
+            return if call("VEHICLE::GET_PED_IN_VEHICLE_SEAT", "h,i32->h", car, -1) == who then -1 else 0, car, true
+        end
         if exists(car) and call("VEHICLE::IS_THIS_MODEL_A_CAR", "u64->b", (call("ENTITY::GET_ENTITY_MODEL", "h->u64", car))) == true then
             for seat = -1, 2 do
                 if call("VEHICLE::GET_PED_IN_VEHICLE_SEAT", "h,i32->h", car, seat) == who then
@@ -3432,8 +3650,15 @@ do
         return nil, nil
     end
 
+    function Cabin.in_car(who: string): boolean
+        return seat_of(who) ~= nil
+    end
+
     -- The moves for a hit, the best one first. from: the side it came from.
-    local function moves(seat: number, what: string, from: string): { { string } }
+    local function moves(seat: number, what: string, from: string, bike: boolean?): { { string } }
+        if bike then -- anything more than this throws them off
+            return { { ON_BIKE .. (if seat == -1 then "front" else "rear") .. "@normal@reactions@shunt@" .. (if what == "small" then "small" else "large") .. "_from_" .. from, "shunt_01" } }
+        end
         local r = IN_SEAT .. SEATS[seat] .. "@normal@reactions@"
         if what == "out" then
             return { { r .. "crash_reaction@unconscious", "reaction_01" } }
@@ -3448,8 +3673,8 @@ do
         return list
     end
 
-    local function pick(seat: number, what: string, from: string): (string?, string?)
-        for _, m in moves(seat, what, from) do
+    local function pick(seat: number, what: string, from: string, bike: boolean?): (string?, string?)
+        for _, m in moves(seat, what, from, bike) do
             if anim("dict_exists", m[1]) == true then
                 return m[1], m[2]
             end
@@ -3459,11 +3684,14 @@ do
 
     -- So they are loaded by the time it gets there.
     function Cabin.sets(who: string)
-        local seat = if vise.anim then seat_of(who) else nil
+        local seat, _, bike = nil, nil, nil
+        if vise.anim then
+            seat, _, bike = seat_of(who)
+        end
         if seat then
             for _, what in { "small", "big", "head", "out" } do
                 for _, from in if what == "small" or what == "big" then { "left", "right" } else { "left" } do
-                    local dict = pick(seat, what, from)
+                    local dict = pick(seat, what, from, bike)
                     if dict then
                         anim("request_dict", dict)
                     end
@@ -3492,20 +3720,20 @@ do
 
     -- What somebody in a car does when it hits them. Nothing if the game has no move for that seat.
     function Cabin.hit(who: string, fate: string, head: boolean, light: boolean, lie: number, dx: number, dy: number, kind: number): string?
-        local seat, car = nil, nil
+        local seat, car, bike = nil, nil, nil
         if vise.anim then
-            seat, car = seat_of(who)
+            seat, car, bike = seat_of(who)
         end
         if not seat or dead(who) or fate == "dead" then
             if fate ~= "dead" then
-                note(if not seat then "in a car: not one the moves are made for" else "in a car: the hit killed them at once")
+                note(if not seat then "in a vehicle: no seat the moves are made for" else "in a car: the hit killed them at once")
             end
             return nil -- the game has its own way of dying in a car
         end
         local fx, fy = call("ENTITY::GET_ENTITY_FORWARD_VECTOR", "h->v3", car)
         local from = if type(fx) == "number" and dx * fy - dy * fx < 0 then "right" else "left"
         local what = if fate == "out" or fate == "nap" then "out" elseif light then "small" elseif head then "head" else "big"
-        local dict, clip = pick(seat, what, from)
+        local dict, clip = pick(seat, what, from, bike)
         if not dict then
             return nil
         end
@@ -3523,7 +3751,7 @@ do
             till = now() + (if fate == "out" then KO_MS / 1000 elseif fate == "nap" then lie elseif what == "head" then 4.5 else 3.5) }
         -- Nobody drives on unconscious: the car rolls to a stop. With a hit to the head it only brakes for a moment.
         -- Never the cast of a mission: they have somewhere to be.
-        if seat == -1 and kind >= 1 and kind <= 6 and (what == "out" or what == "head") then
+        if seat == -1 and not bike and kind >= 1 and kind <= 6 and (what == "out" or what == "head") then
             local vx, vy = call("ENTITY::GET_ENTITY_VELOCITY", "h,i32->v3", car, -1)
             local v = if type(vx) == "number" then math.sqrt(vx * vx + vy * vy) else 0
             c.quiet, c.braked = true, true
@@ -4264,6 +4492,8 @@ local function frame(dt: number)
     local ped = call("PLAYER::PLAYER_PED_ID", "->h")
     if not valid(ped) or call("ENTITY::IS_ENTITY_DEAD", "h->b", ped) == true then
         windup = nil
+        Dent.hold(true)
+        Time.Load.open()
         for _, t in state.thrown do
             if t.straight and exists(t.h) then
                 end_straight(t)
@@ -4575,7 +4805,9 @@ end)
 vise.on_unload(function(reason: string)
     if reason ~= "shutdown" then
         pcall(update_sounds, true)
+        pcall(Time.Load.open)
         pcall(Cabin.unload)
+        pcall(Dent.hold, true)
         for who in steady do
             pcall(vise.native.call, "PED::SET_PED_CAN_RAGDOLL", "h,b->", who, true)
         end
@@ -4595,4 +4827,4 @@ vise.on_unload(function(reason: string)
     end
 end)
 
-vise.log("weapon_throw 0.36.0: hold aim and press " .. cfg.throw_key .. " to throw")
+vise.log("weapon_throw 0.39.0: hold aim and press " .. cfg.throw_key .. " to throw")
