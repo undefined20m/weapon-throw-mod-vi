@@ -1,4 +1,4 @@
-Weapon Throw 0.33.0 for GTA VI (game build 1.0.2.1)
+Weapon Throw 0.36.0 for GTA VI (game build 1.0.2.1)
 
 Needs VISE 0.9.0 or newer. Single player only.
 

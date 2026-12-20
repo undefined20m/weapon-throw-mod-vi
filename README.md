@@ -1,6 +1,6 @@
 # Weapon Throw for GTA VI
 
-Throw the gun, bat or tool in your hands at people, windows and cars. A story mode mod, written as a Luau script for [VISE](https://github.com/letilav0/VISE). Version 0.33.0.
+Throw the gun, bat or tool in your hands at people, windows and cars. A story mode mod, written as a Luau script for [VISE](https://github.com/letilav0/VISE). Version 0.36.0.
 
 It uses only the game's own animations and sounds, and changes no game files.
 
@@ -40,11 +40,13 @@ To update, copy the new files over the old ones. Your settings are kept.
 
 Open the VISE menu (F4 or Insert) for the settings. Changes apply at once.
 
+To change a key, click it under **Keys** in the menu and press the new one. Esc leaves it as it was. Controller buttons work the same way. The keys for walking, the mouse buttons for aiming and shooting, and the keys that open the menu can't be chosen.
+
 ## What it does
 
 - It flies to the crosshair, breaks windows, dents cars and bounces off walls.
 - A hit to the head knocks people down, and some stay down. A pistol to the body makes them stumble. Anything bigger knocks them over.
-- People on motorcycles and in open cars can be hit too.
+- People in cars and on motorcycles can be hit too. A closed side window or windscreen breaks, and the weapon goes on to whoever sits behind it. A knocked-out driver's car rolls to a stop.
 - Knives, grenades and balls keep the game's own throw.
 
 **Your weapons come back.** The weapons you carried when the game loaded count as yours. Throw one and it returns to your wheel after 15 seconds, with everything fitted to it, or sooner if you pick it up. Any other weapon stays on the floor. To change which is which, throw or hold a weapon and tick **is mine: comes back** in the menu.
@@ -56,8 +58,14 @@ Open the VISE menu (F4 or Insert) for the settings. Changes apply at once.
 | Setting | Default | Range | What it does |
 |---|---|---|---|
 | On | on | on / off | Turns the whole mod on or off. |
-| Throw key | T | any key | Press it while you aim to throw what you hold. Click, then press the new key. |
+
+**Keys**
+
+| Setting | Default | Range | What it does |
+|---|---|---|---|
+| Throw key | T | any key | Press it while you aim to throw what you hold. |
 | Throw button, controller | off | off or a button | The same for a controller, while you hold LT. Off until you choose a button. |
+| The game's pick-up key | Tab | any key | Set this to the key that picks things up in your game, if it isn't Tab. On a controller it is LB. |
 
 **Your weapons**
 
@@ -120,16 +128,15 @@ Open the VISE menu (F4 or Insert) for the settings. Changes apply at once.
 | Bounce | 0.3 | 0 to 1 | How much it springs back from walls. |
 | Spin | 9 | 0 to 40 | How fast it turns in the air. |
 | Aim help, 1 = normal | 1 | 0.5 to 2 | How close it has to pass to count as a hit. |
-| Push, head hit (m/s) | 3 | 0 to 6 | How fast a head hit pushes someone back. |
-| Push, body hit (m/s) | 1.6 | 0 to 10 | The same for a body hit. |
-| Push, someone on the ground (m/s) | 2 | 0 to 6 | The same for someone who already lies there. |
-| Push, stumble (m/s) | 1.5 | 0 to 3 | The same for someone who only stumbles. |
+| Push, head hit (m/s) | 2 | 0 to 6 | How fast a head hit pushes someone back. |
+| Push, body hit (m/s) | 1 | 0 to 10 | The same for a body hit. |
+| Push, someone on the ground (m/s) | 1.2 | 0 to 6 | The same for someone who already lies there. |
+| Push, stumble (m/s) | 1.6 | 0 to 3 | The same for someone who only stumbles. |
 | Throw animation | on | on / off | Off: the weapon leaves your hand without an arm movement. |
 | Style | Football pass | Football pass / Hard football pass / Frisbee / Basketball throw | Which throwing movement is used. |
 | Pick-up speed | 1.5 | 0.5 to 3 | Speed of the pick-up movement. |
 | Animation speed | 1.8 | 0.5 to 2.5 | Speed of the throwing movement. |
 | Let go after (s), 0 = auto | 0 | 0 to 1.8 | When the weapon leaves the hand. 0 follows the arm. |
-| The game's pick-up key | Tab | any key | Set this to the key that picks things up in your game, if it isn't Tab. On a controller it is LB. |
 | Name visible from (m) | 45 | 5 to 100 | How far away the name with the arrow can be seen. |
 | Messages on screen | on | on / off | Short notes, such as a full inventory. |
 

@@ -1,4 +1,4 @@
--- Weapon Throw 0.33.0 for GTA VI (game build 1.0.2.1), a Luau script for VISE 0.9.0 or newer.
+-- Weapon Throw 0.36.0 for GTA VI (game build 1.0.2.1), a Luau script for VISE 0.9.0 or newer.
 -- MIT licence, see weapon_throw/LICENSE.txt. The table of weapon names comes from Kerosene (MIT), see the same file.
 --
 --   Hold aim (right click / LT) and press T : throw the gun, bat or tool in your hands.
@@ -224,13 +224,14 @@ end
 -- and only what differs from the list below.
 type Setting = {
     key: string, start: any, label: string, more: boolean?, -- more: behind "More settings"
-    lo: number?, hi: number?, whole: boolean?, choices: { string }?, pick: boolean?, -- pick: a key
+    lo: number?, hi: number?, whole: boolean?, choices: { string }?, pick: boolean?, pad: boolean?, -- pick: a key, pad: a controller button
     title: string?, -- a heading above it
 }
 local SETTINGS: { Setting } = {
     { key = "enabled", start = true, label = "On" },
-    { key = "throw_key", start = "T", pick = true, label = "Throw key" },
-    { key = "throw_pad", start = 1, choices = PAD_BUTTONS, label = "Throw button, controller" },
+    { key = "throw_key", start = "T", pick = true, label = "Throw key", title = "Keys" },
+    { key = "throw_pad", start = 1, choices = PAD_BUTTONS, pad = true, label = "Throw button, controller" },
+    { key = "pick_key", start = "TAB", pick = true, label = "The game's pick-up key" },
     { key = "cooldown", start = 15, lo = 1, hi = 300, whole = true, label = "Your weapon comes back (s)", title = "Your weapons" },
     { key = "fetch", start = false, label = "Back sooner if you walk up to it" },
     { key = "equip", start = true, label = "Picked up: into your hand" },
@@ -268,17 +269,16 @@ local SETTINGS: { Setting } = {
     { key = "reach", start = 1, lo = 0.5, hi = 2, label = "Aim help, 1 = normal", more = true }, -- how close it must pass to hit someone
     { key = "impacts", start = true, label = "Breaks glass, pushes loose things" },
     { key = "dent", start = 1, lo = 0, hi = 4, label = "Dents in cars" },
-    { key = "head", start = 3, lo = 0, hi = 6, label = "Push, head hit (m/s)", more = true, title = "Force" }, -- chest and hips a bit slower
-    { key = "push", start = 1.6, lo = 0, hi = 10, label = "Push, body hit (m/s)", more = true },
-    { key = "jolt", start = 2, lo = 0, hi = 6, label = "Push, someone on the ground (m/s)", more = true },
-    { key = "stumble", start = 1.5, lo = 0, hi = 3, label = "Push, stumble (m/s)", more = true },
+    { key = "head", start = 2, lo = 0, hi = 6, label = "Push, head hit (m/s)", more = true, title = "Force" }, -- chest and hips a bit slower
+    { key = "push", start = 1, lo = 0, hi = 10, label = "Push, body hit (m/s)", more = true },
+    { key = "jolt", start = 1.2, lo = 0, hi = 6, label = "Push, someone on the ground (m/s)", more = true },
+    { key = "stumble", start = 1.6, lo = 0, hi = 3, label = "Push, stumble (m/s)", more = true },
     { key = "anim", start = true, label = "Throw animation", more = true, title = "Animation" },
     { key = "style", start = 1, choices = names_in(STYLES), label = "Style", more = true },
     { key = "pick_rate", start = 1.5, lo = 0.5, hi = 3, label = "Pick-up speed", more = true },
     { key = "anim_rate", start = 1.8, lo = 0.5, hi = 2.5, label = "Animation speed", more = true },
     { key = "let_go", start = 0, lo = 0, hi = 1.8, label = "Let go after (s), 0 = auto", more = true },
-    { key = "pick_key", start = "TAB", pick = true, label = "The game's pick-up key", more = true, title = "Other" },
-    { key = "icon_m", start = 45, lo = 5, hi = 100, whole = true, label = "Name visible from (m)", more = true },
+    { key = "icon_m", start = 45, lo = 5, hi = 100, whole = true, label = "Name visible from (m)", more = true, title = "Other" },
     { key = "messages", start = true, label = "Messages on screen", more = true },
 }
 
@@ -306,7 +306,7 @@ for _, s in SETTINGS do
 end
 local cfg_changed: number? = nil -- when: saved a moment later, so a slider doesn't write the file in every frame
 local marks_changed = false
-local catching: { key: string, till: number }? = nil -- the menu waits for a key
+local catching: { key: string?, pad: boolean?, till: number, held: { [string]: boolean }? }? = nil -- the menu waits for a key
 
 -- Marked by hand in the menu: ["0x1234ABCD"] = true (yours, comes back) / false. Not listed = the script decides.
 local marks: { [string]: boolean } = {}
@@ -374,6 +374,13 @@ type Thrown = {
     lz: number?,
     people: { string }?,
     riders: { string }?, -- in or on a vehicle it flies towards
+    smashed: string?, -- the car whose window it just broke
+    through: { car: string, who: string, bone: number, at: number, sp: number, last: number? }?, -- inside that car, on its way to them
+    no_car: string?, -- it doesn't touch that car any more
+    slow: number?, -- for how many frames it has been too slow, and since when
+    slow_at: number?,
+    floor: number?, -- how high the ground under it is, from where it began to fall
+    floor_at: { number }?,
     people_at: number?,
     closest: number?, -- how near it came to anyone, for the log
     top: number?,
@@ -390,7 +397,7 @@ type Windup = {
     dx: number, dy: number, f: number?, low: number, vmax: number, path: { string }, hx: number?, hy: number, hz: number,
 }
 type Check = { who: string, at: number, before: number, damage: number }
-type Part = { bone: number, goal: number, gain: number, x: number?, y: number, at: number, top: number, was: number, add: number } -- pushed until it moves at this speed
+type Part = { bone: number, goal: number, gain: number, x: number?, y: number, at: number, top: number, was: number, add: number, idle: number } -- pushed until it moves at this speed
 type Fall = {
     who: string, at: number, fastest: number, hp: number, limp: boolean, watch: boolean, pushed: number, told: boolean, rider: boolean, again: boolean,
     dx: number, dy: number, -- the way the weapon flew
@@ -402,6 +409,7 @@ type Fall = {
     limp_at: number?, -- when their body really let go: up to half a second after the hit (seen 19 Dec)
     lie: number, -- how long they stay down
     nap: boolean, wakes: number, stumbles: boolean,
+    held: number?, -- how hard the hips were held back in this frame
     whole: boolean?, -- the parts didn't move, so all of them was pushed at once
     x: number, y: number, hz: number?, -- where they stood, and how high the head was
 }
@@ -1158,13 +1166,18 @@ local function part_id(name: string): number
     return if h >= 0x80000000 then h - 0x100000000 else h
 end
 local HEAD, CHEST, HIPS = part_id("SKEL_Head"), part_id("SKEL_Spine3"), part_id("SKEL_Pelvis")
-local STEADY_S = 0.8 -- hit in the body by a small weapon: they can't fall for this long
+local KNEE = part_id("SKEL_L_Calf")
+local Soft: any = { -- seconds, unless it says otherwise
+    STEADY = 0.8, -- hit in the body by a small weapon: they can't fall for this long
+    STUMBLE = 0.3, -- and they stumble for this long
+    STUMBLE_RUN = 0.22, -- the same for somebody running: long enough to be seen, short enough to stay up
+    RUNNING = 2.2, -- m/s: faster than walking, somebody who stumbles would fall
+    HOLD = 0.15, -- after a hit to the head they stay on their legs this long
+    CARRY = 0.5, -- how much of the push the whole body may keep: the rest only tips them over
+}
 local BODY_LEFT = 25 -- and it never takes the last of their health
-local RUNNING = 2.2 -- m/s: faster than walking, somebody who stumbles would fall
-local STUMBLE_S = 0.3 -- and they stumble for this long
-local STUMBLE_RUN_S = 0.22 -- the same for somebody running: long enough to be seen, short enough to stay up
-local HOLD_S = 0.2 -- after a hit to the head they stay on their legs this long
 local BODY_M = 0.25 -- from the middle of a body to where the weapon touches it
+local DROP = 1.5 -- m/s: how fast it falls right after a hit
 local HEAD_M = 0.28 -- this close to the middle of the head is a hit to the head
 
 -- A push needs the number of a part of the limp body, not that of a bone (read in the game's code, 0x143C36D50: a number
@@ -1179,6 +1192,8 @@ local function bone_at(who: string, bone: number): (number?, number, number)
     end
     return nil, 0, 0
 end
+
+local Cabin: any = { list = {}, LEFT = 90 } -- people in cars: behind their windows, and what a hit does to them; filled in further down
 
 -- Can something flying from here reach them? On foot and on a bike always; in a car only where nothing covers them
 -- (bodywork and glass both stop this look).
@@ -1218,9 +1233,23 @@ local function aim_point(ped: string, px: number, py: number, pz: number): (numb
     if type(cx) ~= "number" or not rx then
         return nil, 0, 0, nil
     end
+    -- Another camera may show the picture (a wider view, say): then what counts is where that one stands.
+    local ex, ey, ez = call("CAMERA::GET_FINAL_RENDERED_CAM_COORD", "->v3")
+    if type(ex) == "number" then
+        local off = dist(ex, ey, ez, cx, cy, cz)
+        if off > 0.3 and off < 3 then
+            cx, cy, cz = ex, ey, ez
+        end
+    end
     local dx, dy, dz = -math.sin(rz) * math.cos(rx), math.cos(rz) * math.cos(rx), math.sin(rx)
     local fx, fy, fz = cx + dx * 40, cy + dy * 40, cz + dz * 40
     local hx, hy, hz, _, _, _, e = probe(cx, cy, cz, cx + dx * 80, cy + dy * 80, cz + dz * 80, ped, 7)
+    if not (hx and can_hit(ped, e)) then
+        local who, wx, wy, wz = Cabin.aimed(ped, px, py, pz, cx, cy, cz, dx, dy, dz)
+        if who then
+            return wx, wy, wz, who
+        end
+    end
     -- Something between the camera and you doesn't count.
     if hx and (hx - px) * dx + (hy - py) * dy + (hz - pz) * dz > 1.0 then
         if can_hit(ped, e) then
@@ -1263,6 +1292,9 @@ local function launch(ped: string, t: Thrown, x: number, y: number, z: number)
     local dx, dy, dz = t.tx - x, t.ty - y, t.tz - z
     local d = math.max(0.1, math.sqrt(dx * dx + dy * dy + dz * dz))
     t.sp, t.dx, t.dy, t.dz = cfg.speed, dx / d, dy / d, dz / d
+    if t.target and Cabin.sits(t.target) then
+        Cabin.sets(t.target)
+    end
     t.vx, t.vy, t.vz = t.dx * t.sp, t.dy * t.sp, t.dz * t.sp
     t.x, t.y, t.z = x, y, z
     local far = cfg.straight * (1 - math.clamp(t.dz, 0, 0.7)) -- thrown upwards it drops sooner
@@ -1552,6 +1584,88 @@ do
     function Glass.is(material: number, seen_through: () -> boolean): boolean
         return not TOUGH[material] and (BREAKS[material] == true or seen_through())
     end
+end
+
+-- Someone in a car (a motorcycle is another matter: nothing covers them there).
+function Cabin.sits(who: string): boolean
+    return in_vehicle(who) and call("PED::IS_PED_ON_ANY_BIKE", "h->b", who) ~= true
+end
+
+-- Head or chest: which of them a line passes closer to, how far from it, and how far along.
+function Cabin.nearest(who: string, x: number, y: number, z: number, dx: number, dy: number, dz: number, only: number?): (number?, number, number, number, number, number)
+    local best: number?, least, far, bx, by, bz = nil, 99, 0, 0, 0, 0
+    for _, bone in { HEAD, CHEST } do
+        local ax, ay, az = bone_at(who, bone)
+        if ax and (not only or only == bone) then
+            local k = (ax - x) * dx + (ay - y) * dy + (az - z) * dz
+            local miss = dist(ax, ay, az, x + dx * k, y + dy * k, z + dz * k)
+            if k > 0 and miss < least then
+                best, least, far, bx, by, bz = bone, miss, k, ax, ay, az
+            end
+        end
+    end
+    return best, least, far, bx, by, bz
+end
+
+-- Nothing in between, or only glass that breaks.
+function Cabin.open(x: number, y: number, z: number, bx: number, by: number, bz: number, ignore: string, who: string): boolean
+    local hx, hy, hz, _, _, _, e, material = probe(x, y, z, bx, by, bz, ignore, 4)
+    if not hx or e == who or dist(hx, hy, hz, bx, by, bz) < 0.2 then
+        return true
+    end
+    local function behind(): boolean
+        local gx, gy, gz, _, _, _, g = probe(x, y, z, bx, by, bz, ignore, 7)
+        return not gx or g == who or dist(gx, gy, gz, bx, by, bz) < 0.35
+    end
+    return Glass.is(material, behind) and behind()
+end
+
+-- Whoever in a car you aim at, also through its windows: the one closest to the line you look along.
+function Cabin.aimed(ped: string, px: number, py: number, pz: number, x: number, y: number, z: number, dx: number, dy: number, dz: number): (string?, number, number, number)
+    local hx, _, _, _, _, _, car = probe(x, y, z, x + dx * 80, y + dy * 80, z + dz * 80, ped, 4)
+    local best: string?, least, wx, wy, wz = nil, 0.45, 0, 0, 0
+    if hx then
+        for _, who in riders(ped, car) do
+            if Cabin.sits(who) then
+                for _, part in { HEAD, CHEST } do -- the chest is often behind the door
+                    local bone, miss, _, bx, by, bz = Cabin.nearest(who, x, y, z, dx, dy, dz, part)
+                    if bone and miss < least and (bx - px) * dx + (by - py) * dy + (bz - pz) * dz > 1.0 and Cabin.open(x, y, z, bx, by, bz, ped, who) then
+                        best, least, wx, wy, wz = who, miss, bx, by, bz
+                    end
+                end
+            end
+        end
+    end
+    return best, wx, wy, wz
+end
+
+-- The window is broken (or was open): the weapon goes on to whoever sits in its way. A broken window still stops it for a
+-- moment (seen 20 Dec: it always fell down outside), so from here it doesn't touch the car any more.
+function Cabin.enter(t: Thrown, x: number, y: number, z: number, car: string, people: { string }, most: number)
+    if t.through or t.hit then
+        return
+    end
+    local best: string?, bone, least, off = nil, HEAD, 99, 0
+    for _, who in people do
+        if Cabin.sits(who) then
+            local b, miss, far = Cabin.nearest(who, x, y, z, t.dx, t.dy, t.dz)
+            if b and far < 4 and miss < (if who == t.target then 1.0 else most) * cfg.reach then
+                local score = math.max(miss - 0.3, 0) * 3 + far * 0.5 - (if who == t.target then 1 else 0)
+                if score < least then
+                    best, bone, least, off = who, b, score, miss
+                end
+            end
+        end
+    end
+    if not best then
+        return
+    end
+    t.through = { car = car, who = best, bone = bone, at = now(), sp = math.max(t.sp, 8) }
+    t.no_car = car
+    call("ENTITY::SET_ENTITY_NO_COLLISION_ENTITY", "h,h,b->", t.h, car, false)
+    call("ENTITY::SET_ENTITY_NO_COLLISION_ENTITY", "h,h,b->", t.h, best, false)
+    Cabin.sets(best)
+    note(string.format("into the car, to someone's %s, %.2f m beside the line", if bone == HEAD then "head" else "chest", off))
 end
 
 -- Another mod may slow time down on a hit. After a hit of yours it goes on at normal speed, and only then is it looked at.
@@ -1900,6 +2014,7 @@ local function impact(t: Thrown, x: number, y: number, z: number, hx: number, hy
     end)
     if glass then
         Glass.smash(t, ent, hx, hy, hz, nx, ny, nz, ax, ay, az, bx, by, bz)
+        t.smashed = ent
     end
     local what = if glass then "glass" else "the world"
     if exists(ent) then
@@ -1942,12 +2057,16 @@ local function look_ahead(t: Thrown, x: number, y: number, z: number, far: numbe
             if bx and exposed(x, y, z, t.h, who) then
                 local k = (bx - x) * t.dx + (by - y) * t.dy + (bz - z) * t.dz
                 if k > 0 and dist(bx, by, bz, x + t.dx * k, y + t.dy * k, z + t.dz * k) < REACH_M * cfg.reach then
+                    Cabin.enter(t, x, y, z, ent, { who }, REACH_M)
                     return -- it gets to them first
                 end
             end
         end
     end
     impact(t, x, y, z, hx, hy, hz, nx, ny, nz, ent, material)
+    if #on_it > 0 and t.smashed == ent then
+        Cabin.enter(t, x, y, z, ent, on_it, 0.6)
+    end
 end
 
 -- Off the wall and down.
@@ -1961,7 +2080,7 @@ local function bounce(t: Thrown)
     local back, along = math.min(t.sp * 0.15, 5) * -k * cfg.bounce, math.min(t.sp * 0.2, 6) * (0.15 + 0.85 * cfg.bounce)
     end_straight(t)
     t.calm = now()
-    set_velocity(t.h, (t.dx - k * nx) * along + nx * back, (t.dy - k * ny) * along + ny * back, (t.dz - k * nz) * along + nz * back + 0.8 * cfg.bounce)
+    set_velocity(t.h, (t.dx - k * nx) * along + nx * back, (t.dy - k * ny) * along + ny * back, (t.dz - k * nz) * along + nz * back + (if nz > 0.5 then 0.8 * cfg.bounce else -DROP * 0.6))
 end
 
 -- A gun is a lump of steel: after the first hit it drops and lies still, instead of hopping on like the game has it.
@@ -1977,13 +2096,36 @@ local function calm_down(t: Thrown, x: number, y: number, z: number, dt: number)
     if type(vx) ~= "number" then
         return
     end
+    if not t.floor_at then -- the ground below it, looking through people and the car it is in
+        local from = z + 0.1
+        t.floor_at = { x, y }
+        for _ = 1, 6 do
+            local gx, _, gz, _, _, _, ent = probe(x, y, from, x, y, z - 25, t.h, 4)
+            if not gx then
+                break
+            elseif ent ~= t.no_car and not (exists(ent) and call("ENTITY::IS_ENTITY_A_PED", "h->b", ent) == true) then
+                t.floor = gz
+                break
+            end
+            from = gz - 0.05
+        end
+    elseif t.floor and z < t.floor - 1.0 then
+        local at = t.floor_at :: { number }
+        if math.sqrt((x - at[1]) ^ 2 + (y - at[2]) ^ 2) < 1.5 then -- it fell through the ground (seen once, 63 m/s): back up
+            note(string.format("it was %.1f m under the ground: put back", t.floor - z))
+            call("ENTITY::SET_ENTITY_COORDS_NO_OFFSET", "h,v3,b,b,b,f32->", t.h, at[1], at[2], t.floor + 0.15, false, false, false, 0.0)
+            set_velocity(t.h, 0, 0, 0)
+        end
+        t.floor = nil
+        return
+    end
     -- Right inside a head the game may put it to sleep: it hung there for a second (seen 19 Dec). Then it is made to fall.
     local since = now() - t.calm
     if t.hit and since > 0.06 and since < 3 and (t.hung or 0) >= 0 then
-        local should = math.min(9.8 * since, 8)
+        local should = math.min(DROP + 9.8 * since, 8)
         if (t.hung or 0) > 5 or (t.z - z) / math.max(dt, 0.001) < should * 0.4 then -- once moved by hand, all the way down
             local gx, _, _, _, _, _, ent = probe(x, y, z, x, y, z - 0.25, t.h, 4)
-            if gx and not (exists(ent) and call("ENTITY::IS_ENTITY_A_PED", "h->b", ent) == true) then
+            if gx and ent ~= t.no_car and not (exists(ent) and call("ENTITY::IS_ENTITY_A_PED", "h->b", ent) == true) then
                 t.hung = -1 -- on the ground
             else
                 t.hung = (t.hung or 0) + 1
@@ -1996,7 +2138,7 @@ local function calm_down(t: Thrown, x: number, y: number, z: number, dt: number)
                     set_velocity(t.h, vx, vy, -should)
                 end
                 if t.hung > 5 then -- it doesn't listen to that either: moved down by hand
-                    call("ENTITY::SET_ENTITY_COORDS_NO_OFFSET", "h,v3,b,b,b,f32->", t.h, x, y, z - should * dt, false, false, false, 0.0)
+                    call("ENTITY::SET_ENTITY_COORDS_NO_OFFSET", "h,v3,b,b,b,f32->", t.h, x, y, z - math.min(should * dt, 0.2), false, false, false, 0.0)
                 end
                 t.rest = 0
                 return
@@ -2032,7 +2174,14 @@ local function fly(t: Thrown, x: number, y: number, z: number, moved: number, dt
     t.gone += moved * dt
     -- In its first moment it may only have lost the speed of the throw.
     local at_wall = t.ix ~= nil and dist(x, y, z, t.ix, t.iy, t.iz) < 0.6
-    if moved < t.sp * 0.5 and (since > 0.12 or at_wall) and (t.sp > 5 or at_wall or moved < 0.3) then
+    local slow = moved < t.sp * 0.5 and (since > 0.12 or at_wall) and (t.sp > 5 or at_wall or moved < 0.3)
+    t.slow = if slow then (t.slow or 0) + 1 else 0
+    if t.slow == 1 then
+        t.slow_at = now()
+    end
+    if slow and not at_wall and (t.slow :: number) < 2 then
+        push_launch(t) -- one slow frame is the game stuttering, or a bullet that hit it: on it goes
+    elseif slow then
         if not at_wall then
             -- The look ahead is a thin line and the weapon isn't: it may have caught an edge or a pole. Look beside it too.
             local before, flat = t.impacts, math.max(0.01, math.sqrt(t.dx * t.dx + t.dy * t.dy))
@@ -2041,6 +2190,13 @@ local function fly(t: Thrown, x: number, y: number, z: number, moved: number, dt
                 if t.impacts == before then
                     look_ahead(t, t.x + o[1], t.y + o[2], t.z + o[3], 1.2)
                 end
+            end
+            if t.impacts == before and ((t.slow :: number) < 4 or now() - (t.slow_at or 0) < 0.07) then
+                push_launch(t) -- nothing there: only if it stays slow did something stop it
+                return
+            end
+            if t.through then
+                return
             end
             if t.impacts == before then
                 t.ix = nil -- it bounces straight back
@@ -2426,7 +2582,7 @@ local function flinch(who: string, x: number?, y: number, z: number): string
         return "was falling already"
     end
     call("PED::SET_PED_CAN_RAGDOLL", "h,b->", who, false)
-    steady[who] = now() + STEADY_S
+    steady[who] = now() + Soft.STEADY
     if x then
         call("PED::_TRIGGER_PED_FLINCH_AT_COORD", "h,v3,i32->", who, x, y, z, 3) -- 3: the body
     end
@@ -2434,7 +2590,7 @@ local function flinch(who: string, x: number?, y: number, z: number): string
     return "flinches"
 end
 
-local function update_steady()
+function Soft.update_steady()
     for who, till in steady do
         local here = exists(who)
         if not here or now() > till or dead(who) then
@@ -2467,7 +2623,7 @@ local function knock_out(who: string)
     call("TASK::TASK_KNOCKED_OUT", "h,i32,b->", who, KO_MS, false)
 end
 
-local function update_cold()
+function Soft.update_cold()
     for who, c in cold do
         if not exists(who) then
             cold[who] = nil
@@ -2497,7 +2653,7 @@ local function update_cold()
     end
 end
 
-local function new_fall(who: string, left: number, dx: number, dy: number): Fall
+function Soft.new_fall(who: string, left: number, dx: number, dy: number): Fall
     local x, y = coords(who)
     local hx, _, hz = bone_at(who, HEAD)
     local px, py = bone_at(who, HIPS)
@@ -2509,7 +2665,7 @@ local function new_fall(who: string, left: number, dx: number, dy: number): Fall
 end
 
 -- True if they were down already: pushed again, and their time starts again.
-local function add_fall(f: Fall): boolean
+function Soft.add_fall(f: Fall): boolean
     for i, o in falls do
         if o.who == f.who then
             f.hz = o.hz or f.hz
@@ -2528,40 +2684,122 @@ local function add_fall(f: Fall): boolean
 end
 
 -- What is pushed: which bone, how fast it should go (part of f.goal), how hard the first frame tries.
-local function add_parts(f: Fall, list: { { number } })
+function Soft.add_parts(f: Fall, list: { { number } })
     for _, p in list do
-        table.insert(f.parts, { bone = p[1], goal = f.goal * p[2], gain = p[3], x = nil, y = 0, at = 0, top = 0, was = 0, add = 0 })
+        table.insert(f.parts, { bone = p[1], goal = f.goal * p[2], gain = p[3], x = nil, y = 0, at = 0, top = 0, was = 0, add = 0, idle = 0 })
     end
 end
 
 -- A small weapon to the body: they lose their balance for a moment (the game's own stumbling, with a light push to the
 -- chest) and catch themselves. Half a second of it tipped one person in two over (19 Dec): this is shorter and lighter.
-local function stumble(who: string, left: number, x: number?, y: number, z: number, dx: number, dy: number): string
+function Soft.stumble(who: string, left: number, x: number?, y: number, z: number, dx: number, dy: number): string
     if dead(who) then
         return "dies"
     elseif call("PED::IS_PED_RAGDOLL", "h->b", who) == true then
         return "was falling already"
     end
     local vx, vy = call("ENTITY::GET_ENTITY_VELOCITY", "h,i32->v3", who, -1)
-    local running = type(vx) == "number" and math.sqrt(vx * vx + vy * vy) > RUNNING
+    local running = type(vx) == "number" and math.sqrt(vx * vx + vy * vy) > Soft.RUNNING
     steady[who] = nil
     call("PED::SET_PED_CAN_RAGDOLL", "h,b->", who, true)
-    local f = new_fall(who, left, dx, dy) -- where they stood, before anything moves
-    if not let_go_of(who, "script", (if running then STUMBLE_RUN_S else STUMBLE_S) * 1000) then
+    local f = Soft.new_fall(who, left, dx, dy) -- where they stood, before anything moves
+    if not let_go_of(who, "script", (if running then Soft.STUMBLE_RUN else Soft.STUMBLE) * 1000) then
         return flinch(who, x, y, z)
     end
-    f.goal, f.push, f.push_s, f.stumbles = cfg.stumble, cfg.stumble, if running then STUMBLE_RUN_S else STUMBLE_S, true
+    f.goal, f.push, f.push_s, f.stumbles = cfg.stumble, cfg.stumble, if running then Soft.STUMBLE_RUN else Soft.STUMBLE, true
     -- All of them at once, which takes a runner's speed away too; then the chest a bit more. The chest alone would tip
     -- them over.
-    add_parts(f, { { CHEST, 1.05, 0.06 }, { HIPS, 1.0, 0.06 } })
-    add_fall(f)
+    Soft.add_parts(f, { { CHEST, 1.05, 0.06 }, { HIPS, 1.0, 0.06 } })
+    Soft.add_fall(f)
     return if running then "stumbles, was running" else "stumbles"
+end
+
+-- Somebody who just stands or walks there: the game's own moves for a punch to the body show it best (clips read in the
+-- running game, 20 Dec). They only show in the game's second place, over what the person is doing. Nobody falls from them.
+Soft.SET = "gameplay@melee@unarmed@hit_reacts@knockback"
+Soft.MOVES = { -- by the side it came from
+    front = { "hit_torso_front_medium_v1", "hit_torso_front_medium_knockback_v1" },
+    back = { "hit_torso_back_stumble_v1", "hit_medium_torso_d2_back_impact_front_v1" },
+    left = { "hit_turn_torso_d2_left_v1", "hit_from_front_torso_impact_left_heavy_v1" },
+    right = { "hit_turn_torso_d2_right_v1", "hit_from_front_torso_impact_right_heavy_v1" },
+}
+Soft.reels = {} :: { any }
+
+function Soft.reel(who: string, left: number, x: number?, y: number, z: number, dx: number, dy: number): string
+    local function stumble(why: string): string
+        note("no move for a punch: " .. why)
+        return Soft.stumble(who, left, x, y, z, dx, dy)
+    end
+    for i = #Soft.reels, 1, -1 do
+        if Soft.reels[i].who == who then
+            table.remove(Soft.reels, i) -- again: the new one takes over
+        end
+    end
+    local vx, vy = call("ENTITY::GET_ENTITY_VELOCITY", "h,i32->v3", who, -1)
+    local _, _, hips = bone_at(who, HIPS)
+    local _, _, knee = bone_at(who, KNEE)
+    if not vise.anim or dead(who) or call("PED::IS_PED_RAGDOLL", "h->b", who) == true then
+        return Soft.stumble(who, left, x, y, z, dx, dy)
+    elseif type(vx) ~= "number" or math.sqrt(vx * vx + vy * vy) > Soft.RUNNING then
+        return stumble("running")
+    elseif not hips or not knee or hips - knee < 0.25 then
+        return stumble("not standing")
+    elseif anim("has_dict_loaded", Soft.SET) ~= true then
+        anim("request_dict", Soft.SET)
+        return stumble("not loaded yet")
+    end
+    local fx, fy = call("ENTITY::GET_ENTITY_FORWARD_VECTOR", "h->v3", who)
+    if type(fx) ~= "number" then
+        return stumble("no direction")
+    end
+    local along = dx * fx + dy * fy
+    local from = if along < -0.6 then "front" elseif along > 0.6 then "back" elseif dx * fy - dy * fx < 0 then "right" else "left"
+    local clip = Soft.MOVES[from][math.random(1, 2)]
+    local r = anim("play", who, Soft.SET, clip, { blend_in = 0.05, blend_out = 0.3, secondary = true, secondary_flags = 1 })
+    if type(r) ~= "table" or r.status == "unavailable" then
+        return stumble("it can't be played")
+    end
+    local px, py = coords(who)
+    table.insert(Soft.reels, { who = who, at = now(), clip = clip, from = from, left = left, x = x, y = y, z = z, dx = dx, dy = dy, px = px, py = py, far = 0 })
+    return "reels, hit from the " .. from
+end
+
+function Soft.update_reels()
+    for i = #Soft.reels, 1, -1 do
+        local r = Soft.reels[i]
+        local age = now() - r.at
+        local over = not exists(r.who) or dead(r.who) or call("PED::IS_PED_RAGDOLL", "h->b", r.who) == true
+        if not over then
+            local shows = call("ENTITY::IS_ENTITY_PLAYING_ANIM", "h,u32,u32,i32->b", r.who, vise.joaat(Soft.SET), vise.joaat(r.clip), 3) == true
+            local x, y = coords(r.who)
+            if x and r.px then
+                r.far = math.max(r.far, (x - r.px) * r.dx + (y - r.py) * r.dy)
+            end
+            if shows and not r.seen then
+                r.seen = age
+            elseif not shows and not r.seen and age > 0.15 then
+                table.remove(Soft.reels, i)
+                note("the move didn't show: " .. Soft.stumble(r.who, r.left, r.x, r.y, r.z, r.dx, r.dy))
+                continue
+            end
+            local vx, vy = call("ENTITY::GET_ENTITY_VELOCITY", "h,i32->v3", r.who, -1)
+            if shows and age > 0.7 and type(vx) == "number" and math.sqrt(vx * vx + vy * vy) > 1.5 then
+                anim("stop", r.who, Soft.SET, r.clip, 0.25) -- they run off: no gliding
+                over = true
+            end
+            over = over or age > 2.8 or r.seen ~= nil and not shows
+        end
+        if over then
+            table.remove(Soft.reels, i)
+            note(string.format("%s: shown after %.2f s, over after %.1f s, pushed back %.1f m", r.clip, r.seen or -1, age, r.far))
+        end
+    end
 end
 
 -- part: "head" (always down, head first) or "body" (down).
 -- A push never tips a standing person, so they go limp first. If the game refuses, knocking them out does it too, but
 -- that takes their health to 10: it is given back (less the weapon's damage), and they get up when their time is over.
-local function knock(who: string, left: number, dx: number, dy: number, part: string, rider: boolean, weapon: number, fate: string, lie: number): string
+function Soft.knock(who: string, left: number, dx: number, dy: number, part: string, rider: boolean, weapon: number, fate: string, lie: number): string
     steady[who] = nil
     call("PED::SET_PED_CAN_RAGDOLL", "h,b->", who, true)
     if rider then
@@ -2573,19 +2811,19 @@ local function knock(who: string, left: number, dx: number, dy: number, part: st
     local lying = call("PED::IS_PED_RAGDOLL", "h->b", who) == true or cold[who] ~= nil
     local stiff = part == "head" and not gone and not rider and not lying and let_go_of(who, "script", 700)
     local limp = gone or stiff or let_go_of(who, "relax", lie * 1000) or rider
-    local f = new_fall(who, left, dx, dy)
+    local f = Soft.new_fall(who, left, dx, dy)
     f.limp, f.watch, f.rider, f.stiff, f.fate = limp, not limp and left > 10 and (fate == "up" or fate == "nap"), rider, stiff, fate
     f.lie, f.nap = lie, fate == "nap"
-    f.push = if rider then 0 elseif part == "body" then cfg.push * times(weapon, cfg.big_force) -- off a bike they keep its speed
-        else cfg.head * times(weapon, cfg.big_force, 0.6) * 0.75
-    f.goal, f.push_s = cfg.head * times(weapon, cfg.big_force, 0.6), HOLD_S + 0.1 -- the head is light: not the full difference
+    f.push = if rider then 0 elseif part == "body" then cfg.push * times(weapon, cfg.big_force) * 0.7 -- off a bike they keep its speed
+        else cfg.head * times(weapon, cfg.big_force, 0.6) * 0.3 -- all of them: no faster than the hips are meant to go (it was 3/4: they flew 2 m)
+    f.goal, f.push_s = cfg.head * times(weapon, cfg.big_force, 0.6), Soft.HOLD + 0.1 -- the head is light: not the full difference
     if part == "body" then
         f.goal, f.push_s = cfg.push * times(weapon, cfg.big_force), 0.25
     end
     -- The head snaps back first and takes the rest along: they fall backwards instead of sitting down.
-    add_parts(f, if part == "head" then { { HEAD, 1.5, 0.05 }, { CHEST, 1.0, 0.1 }, { HIPS, 0.55, 0.06 } }
-        elseif f.push > 0 then { { CHEST, 1.3, 0.1 }, { HIPS, 1.0, 0.06 } } else {})
-    if add_fall(f) then
+    Soft.add_parts(f, if part == "head" then { { HEAD, 1.5, 0.05 }, { CHEST, 0.85, 0.1 }, { HIPS, 0.3, 0.06 } }
+        elseif f.push > 0 then { { CHEST, 1.3, 0.1 }, { HIPS, 0.7, 0.06 } } else {})
+    if Soft.add_fall(f) then
         return if gone then "dies" else "down again"
     end
     if not limp then
@@ -2596,7 +2834,7 @@ end
 
 -- One part of the body, until it moves as fast as it should: a little in every frame, since nobody knows how much a
 -- given force does to a limp body. The game multiplies the force by the person's weight (0x143C36D50).
-local function push_part(f: Fall, p: Part)
+function Soft.push_part(f: Fall, p: Part)
     if p.goal <= 0 then
         return
     end
@@ -2604,6 +2842,13 @@ local function push_part(f: Fall, p: Part)
     if not x then
         return
     end
+    -- Now and then a frame passes before the game has moved the body: it looks like standing still, and pushing again then
+    -- gave it both pushes at once (5.8 m/s at the head where 3 was meant, 20 Dec).
+    if p.x and (p.add > 0 or p.was > 0.3) and p.idle < 2 and math.abs(x - p.x) + math.abs(y - p.y) < 0.002 then
+        p.idle += 1
+        return
+    end
+    p.idle = 0
     local speed = 0
     if p.x and now() > p.at then
         speed = ((x - p.x) * f.dx + (y - p.y) * f.dy) / (now() - p.at)
@@ -2617,23 +2862,54 @@ local function push_part(f: Fall, p: Part)
         if got > 0.5 then
             p.gain = math.clamp(0.8 / got, p.gain * 0.25, math.min(p.gain * 2.5, most))
         elseif speed < p.goal * 0.5 then
-            p.gain = math.min(p.gain * 1.4, most)
+            p.gain = math.min(p.gain * 1.3, most * 0.6)
         end
     end
     p.x, p.y, p.at, p.was, p.add = x, y, now(), speed, 0
-    if speed < p.goal then
+    if speed < p.goal or speed > p.goal * 1.25 then -- too fast: held back
         local cx, cy, cz = coords(f.who)
         if cx then
             -- Where it pushes is counted from the middle of the person: at that part itself, a little above its middle.
-            local add = (p.goal - speed) * p.gain
-            p.add = add
+            local add = math.max((p.goal - speed) * p.gain * (if speed > p.goal then 0.6 else 1), -p.goal)
+            p.add = math.max(add, 0)
             call("ENTITY::APPLY_FORCE_TO_ENTITY", "h,i32,v3,v3,i32,b,b,b,b,b->", f.who, 1, f.dx * add, f.dy * add, 0.0,
                 x - cx, y - cy, z - cz + 0.04, PART_OF[p.bone] or 0, false, false, true, false, true)
         end
     end
 end
 
-local function update_falls(ped: string)
+function Soft.trace(f: any)
+    local age = now() - f.at
+    if not LOG_DETAILS or age > 1.3 or f.traced then
+        return
+    end
+    local hx, hy, hz = bone_at(f.who, HEAD)
+    local px, py, pz = bone_at(f.who, HIPS)
+    local vx, vy, vz = call("ENTITY::GET_ENTITY_VELOCITY", "h,i32->v3", f.who, -1)
+    if not hx or not px or type(vx) ~= "number" then
+        return
+    end
+    local h, p = hx * f.dx + hy * f.dy, px * f.dx + py * f.dy
+    f.tr = f.tr or {}
+    if f.tr_at and now() > f.tr_at and #f.tr < 45 then
+        local dt, add = now() - f.tr_at, 0
+        for _, q in f.parts do
+            add += q.add
+        end
+        table.insert(f.tr, string.format("%d:%.1f/%.1f/%.1f%s%s%s", age * 1000, (h - f.tr_h) / dt, (p - f.tr_p) / dt, vx * f.dx + vy * f.dy,
+            if vz > 0.3 then string.format("^%.1f", vz) else "", if f.limp_at then "" else "-", (if add > 0 then string.format("+%.1f", add) else "") .. (if (f.held or 0) > 0 then string.format("=%.1f", f.held) else "")))
+    end
+    for _, q in f.parts do
+        q.add = if f.limp_at and now() - f.limp_at < f.push_s then q.add else 0
+    end
+    f.tr_at, f.tr_h, f.tr_p = now(), h, p
+    if age > 0.9 then
+        f.traced = true
+        note("ms:head/hips/all, m/s away from you: " .. table.concat(f.tr, " "))
+    end
+end
+
+function Soft.update_falls(ped: string)
     for i = #falls, 1, -1 do
         local f = falls[i]
         local age = now() - f.at
@@ -2644,6 +2920,7 @@ local function update_falls(ped: string)
             if rag and not f.limp_at then
                 f.limp_at = now()
             end
+            Soft.trace(f)
             local soft = if f.limp_at then now() - f.limp_at else -1 -- everything else counts from here, not from the hit
             if f.rider and not f.again and age > 0.15 and not rag then
                 f.again = true
@@ -2652,29 +2929,31 @@ local function update_falls(ped: string)
                 end
                 let_go_of(f.who, "relax", f.lie * 1000)
             end
-            if not f.stiff and not f.limp_at and not f.stumbles and not f.rider and f.limp and age > 0.2 and age < 1.2
-                and now() - f.try_at > 0.2 and not dead(f.who) then
+            if not f.stiff and not f.limp_at and not f.stumbles and not f.rider and f.limp and age > 0.05 and age < 1.2
+                and now() - f.try_at > 0.06 and not dead(f.who) then
                 f.try_at = now()
                 let_go_of(f.who, "relax", f.lie * 1000) -- promised, but they still stand: asked again
             end
-            if f.stiff and (soft > HOLD_S or (soft < 0 and age > 0.15)) and now() - f.try_at > 0.1 then
+            if f.stiff and (soft > Soft.HOLD or (soft < 0 and age > 0.1)) and now() - f.try_at > 0.05 then
                 f.try_at = now()
-                if dead(f.who) or let_go_of(f.who, "relax", f.lie * 1000) then
+                if dead(f.who) or ((f.fate == "dead" or f.fate == "out") and soft > 0) then
+                    f.stiff = false -- dying or the knockout lets them go by itself, right below
+                elseif let_go_of(f.who, "relax", f.lie * 1000) then
                     f.stiff = false
                 elseif age > 1.5 then
                     f.stiff = false
                     note("the game wouldn't let them go limp")
                 end
             end
-            -- Both come once they are falling, so they are thrown back all the same.
-            if f.fate == "dead" and (soft > HOLD_S + 0.15 or age > 1.5) then
+            -- Both come the moment they would go limp anyway. A second later (as it was) the body moved a second time.
+            if f.fate == "dead" and not f.stiff and (soft >= 0 or age > 0.15) then
                 f.fate = ""
                 cold[f.who] = nil
                 if not dead(f.who) then
                     set_health(f.who, 0, ped)
                     note("the hit killed them")
                 end
-            elseif f.fate == "out" and (soft > 1.0 or age > 2.0) and not in_vehicle(f.who) then
+            elseif f.fate == "out" and not f.stiff and (soft >= 0 or age > 0.3) and not in_vehicle(f.who) then
                 f.fate = ""
                 if not dead(f.who) then
                     f.limp = true -- they aren't helped up
@@ -2697,7 +2976,7 @@ local function update_falls(ped: string)
                     set_velocity(f.who, f.dx * f.push, f.dy * f.push, 0)
                 elseif soft < f.push_s then
                     for _, p in f.parts do
-                        push_part(f, p)
+                        Soft.push_part(f, p)
                     end
                 end
                 f.pushed += 1
@@ -2707,17 +2986,30 @@ local function update_falls(ped: string)
                         best = math.max(best, if p.goal > 0 then p.top / p.goal else 1)
                     end
                     if best < 0.4 then
-                        set_velocity(f.who, f.dx * f.goal * 0.8, f.dy * f.goal * 0.8, 0.2)
+                        set_velocity(f.who, f.dx * f.goal * 0.6, f.dy * f.goal * 0.6, 0.1)
                         f.whole = true
                     end
                 end
                 -- The weapon itself can fling a limp body: slowed down to little more than the push.
                 local vx, vy, vz = call("ENTITY::GET_ENTITY_VELOCITY", "h,i32->v3", f.who, -1)
+                f.held = 0
+                if vx and #f.parts > 0 and not f.rider and not f.whole and not f.stumbles then
+                    -- Every push to the head or chest carries the whole body along just as much (measured 20 Dec), and limp
+                    -- as they are nothing stops them: held back at the hips, so they tip over instead of being carried off.
+                    local over = vx * f.dx + vy * f.dy - f.goal * Soft.CARRY
+                    local x, y, z = bone_at(f.who, HIPS)
+                    local cx, cy, cz = coords(f.who)
+                    if over > 0.1 and x and cx then
+                        f.held = math.min(over * 0.35, 0.8)
+                        call("ENTITY::APPLY_FORCE_TO_ENTITY", "h,i32,v3,v3,i32,b,b,b,b,b->", f.who, 1, -f.dx * f.held, -f.dy * f.held, 0.0,
+                            x - cx, y - cy, z - cz, PART_OF[HIPS] or 0, false, false, true, false, true)
+                    end
+                end
                 if vx and f.pushed > 1 and not f.rider then
                     local flat = math.sqrt(vx * vx + vy * vy)
                     local most, up = math.max(1.5, f.push * 1.5), 0.3
                     if #f.parts > 0 then
-                        most, up = math.max(2.5, f.goal * 1.3), if f.push > 0 then 0.5 else 1.5 -- this evens out the whole body: only when it really flies
+                        most, up = math.max(1.5, f.goal * 1.1), if f.push > 0 then 0.4 else 1.5 -- this evens out the whole body: only when it really flies
                     else
                         f.fastest = math.max(f.fastest, flat)
                     end
@@ -2889,8 +3181,9 @@ function Body.met(t: Thrown, who: string, x: number, y: number, z: number)
     end
 end
 
--- The ways to make a settled body limp again, the one that worked before comes first.
+-- The ways to make a settled body limp again. The first three in the same frame: one after another took up to 0.7 s.
 Body.WAYS = { "contact", "request", "push", "damage", "block" }
+Body.WHEN = { 0, 0, 0, 0.05, 0.12 }
 function Body.wake(b: any, way: string)
     if way == "contact" then
         call("PED::_SET_PED_RAGDOLL_ON_COLLISION", "h,b->", b.who, true)
@@ -2922,13 +3215,7 @@ function Body.jolt(t: Thrown, who: string)
     end
     local flat = math.max(0.01, math.sqrt(t.vx * t.vx + t.vy * t.vy))
     local b: any = { who = who, at = now(), dx = t.vx / flat, dy = t.vy / flat, k = cfg.jolt * times(t.weapon, cfg.big_force), bone = HIPS, gain = 0.3, top = 0, add = 0, was = 0, n = 0, gun = t.weapon, step = 0 }
-    b.ways = {}
-    if dead(who) then
-        local first = vise.storage.get("body_way")
-        for _, w in Body.WAYS do
-            table.insert(b.ways, if w == first then 1 else #b.ways + 1, w)
-        end
-    end
+    b.ways = if dead(who) then Body.WAYS else {}
     local best = 99
     for _, p in { HEAD, CHEST, HIPS } do
         local px, py, pz = bone_at(who, p)
@@ -2941,7 +3228,7 @@ function Body.jolt(t: Thrown, who: string)
     end
     b.x0, b.y0 = coords(who)
     call("PHYSICS::ACTIVATE_PHYSICS", "h->", who) -- a body that lies still is asleep
-    call("ENTITY::SET_ENTITY_VELOCITY", "h,v3->", who, b.dx * b.k * 0.45, b.dy * b.k * 0.45, 0.35 + b.k * 0.2)
+    call("ENTITY::SET_ENTITY_VELOCITY", "h,v3->", who, b.dx * b.k * 0.45, b.dy * b.k * 0.45, 0.15 + b.k * 0.2)
     table.insert(Body.list, b)
 end
 
@@ -2961,26 +3248,28 @@ function Body.update()
             if call("PED::IS_PED_RAGDOLL", "h->b", b.who) == true then
                 b.limp = now()
                 b.by = b.ways[b.step]
-                if b.by then
-                    vise.storage.set("body_way", b.by)
+            else
+                while b.step < #b.ways and age >= Body.WHEN[b.step + 1] do
+                    b.step += 1
+                    Body.wake(b, b.ways[b.step])
                 end
-            elseif b.step < #b.ways and age >= b.step * 0.12 then
-                b.step += 1
-                Body.wake(b, b.ways[b.step])
             end
         elseif not b.limp and #b.ways == 0 and age < 0.7 then
             -- Asleep or in the game's knocked-out pose a body takes no push at all: first it has to go limp.
             if call("PED::IS_PED_RAGDOLL", "h->b", b.who) == true then
                 b.limp = now()
-            elseif age > 0.1 and not b.asked then
+            elseif not b.asked then
                 b.asked = true
                 call("PED::SET_PED_CAN_RAGDOLL", "h,b->", b.who, true)
                 let_go_of(b.who, "relax", 2500)
-            elseif age > 0.3 and not b.cleared and not dead(b.who) then -- last, since it could be seen
+            elseif (cold[b.who] or age > 0.1) and not b.cleared and not dead(b.who) then -- the knocked-out pose never let go without it
                 b.cleared = true
                 call("TASK::CLEAR_PED_TASKS_IMMEDIATELY", "h,b,b->", b.who, false, false)
                 let_go_of(b.who, "relax", 2500)
             end
+        elseif b.cleared and b.limp and not b.again and now() - b.limp >= 0.15 and cold[b.who] then
+            b.again = true
+            knock_out(b.who) -- while it still moves: they stay out
         elseif b.limp and now() - b.limp < 0.15 then
             local x, y, z = bone_at(b.who, b.bone)
             local cx, cy, cz = coords(b.who)
@@ -3032,7 +3321,7 @@ local function strike(ped: string, t: Thrown, who: string)
         sound(t.h, t.weapon)
         miss = head_miss(t, who, hx, hy, hz)
         local _, _, middle = coords(who)
-        head = if miss then miss < HEAD_M else hz - middle > 0.5
+        head = if t.through then t.through.bone == HEAD elseif miss then miss < HEAD_M else hz - middle > 0.5
         local px, py, pz = coords(ped)
         if head and px and dist(px, py, pz, hx, hy, hz) < 15 then
             for _ = 1, cfg.head_loud do -- the same sound on top of itself: there is no volume to set
@@ -3056,6 +3345,11 @@ local function strike(ped: string, t: Thrown, who: string)
     if light or kind >= 1 and kind <= 6 then -- only "dead" kills
         damage = math.clamp(before - BODY_LEFT, 0, damage)
     end
+    if fate ~= "dead" and before > Cabin.LEFT and Cabin.sits(who) then
+        -- Below about 50 health a driver goes into the game's own badly hurt state: they bleed to death in their seat, and no
+        -- other move can play (measured 20 Dec). The first hit leaves them above that; the next one may do it.
+        damage = math.clamp(before - Cabin.LEFT, 0, damage)
+    end
     if damage > 0 then
         table.insert(checks, { who = who, at = now(), before = before, damage = damage })
         call("PED::APPLY_DAMAGE_TO_PED", "h,i32,i32,h,b,u32->", who, damage, 0, ped, false, if melee then t.weapon else UNARMED)
@@ -3068,22 +3362,28 @@ local function strike(ped: string, t: Thrown, who: string)
     local how = "pushed"
     if seated and (light or not rider or partner) then
         how = if rider then "stays on the bike" else "in their seat"
+        if fate == "nap" then
+            lie = math.max(cfg.nap * (0.4 + 1.2 * math.random()), cfg.down)
+        end
+        local seat = if rider then nil else Cabin.hit(who, if partner then "up" else fate, head, light or partner, lie, dx, dy, kind)
         if fate == "dead" then
             set_health(who, 0, ped)
-        elseif fate ~= "up" then
-            fate = "up" -- nobody is knocked out behind the wheel
+        elseif fate ~= "up" and not seat then
+            fate = "up" -- nobody is knocked out on a bike, or where the game has no move for it
         end
-        if hx then
+        if seat then
+            how = seat
+        elseif hx then
             call("PED::_TRIGGER_PED_FLINCH_AT_COORD", "h,v3,i32->", who, hx, hy, hz, 3)
         end
     elseif light and not partner then
-        how = if cfg.small == STUMBLE then stumble(who, before - damage, hx, hy, hz, dx, dy)
+        how = if cfg.small == STUMBLE then Soft.reel(who, before - damage, hx, hy, hz, dx, dy)
             elseif cfg.small == FLINCH then flinch(who, hx, hy, hz) else "only hurts"
     elseif cfg.down > 0 and not partner then -- your partner is only pushed
         if fate == "nap" then
             lie = math.max(cfg.nap * (0.4 + 1.2 * math.random()), cfg.down)
         end
-        how = knock(who, before - damage, dx, dy, if head then "head" else "body", rider, t.weapon, fate, lie)
+        how = Soft.knock(who, before - damage, dx, dy, if head then "head" else "body", rider, t.weapon, fate, lie)
         if lay then
             Body.jolt(t, who)
         end
@@ -3098,10 +3398,11 @@ local function strike(ped: string, t: Thrown, who: string)
     end
     -- Most of what it had goes into them. It comes off them a little, tumbling, like anything hard would.
     call("ENTITY::SET_ENTITY_NO_COLLISION_ENTITY", "h,h,b->", t.h, who, false)
-    local off = (0.15 + cfg.bounce) * (if SMALL[t.weapon] then 1 else 0.7)
+    local off = if t.through then 1.8 else (0.5 + 1.5 * cfg.bounce) * (if SMALL[t.weapon] then 1 else 0.7) -- out of the car again, so you can get it
     local side = (math.random() - 0.5) * 2 * cfg.bounce
     t.calm = now()
-    set_velocity(t.h, -dx * off - dy * side, -dy * off + dx * side, 0.1 + cfg.bounce)
+    -- Down from the first moment: with a small kick upwards (as it was) it stood still in the air for 0.15 s.
+    set_velocity(t.h, -dx * off - dy * side, -dy * off + dx * side, -DROP)
     call("ENTITY::SET_ENTITY_ANGULAR_VELOCITY", "h,v3->", t.h, dy * 5 + math.random() * 4 - 2, -dx * 5 + math.random() * 4 - 2, math.random() * 6 - 3)
     note(string.format("hit someone in the %s for %d, force x%.1f (kind %d, %s%s), %s", if head then "head" else "body", damage,
         times(t.weapon, cfg.big_force, if head then 0.6 else 1), kind, how, if fate == "out" then ", knocked out" elseif fate == "dead" then (if head then ", dies" else ", dies: a fatal blow")
@@ -3110,8 +3411,232 @@ local function strike(ped: string, t: Thrown, who: string)
             .. (if strong < 1 then string.format(", slowed down to %.0f m/s", t.was) else "")))
 end
 
+-- ---- people in cars ------------------------------------------------------------------------------
+-- Someone in a seat can't fall, and the flinch the game has for people on foot doesn't show there. But it has moves made
+-- for car seats: a flinch, being thrown about, hurt after a crash, and unconscious after one (names read in the running
+-- game, 20 Dec). They play on top of the sitting, upper body only.
+do
+    local IN_SEAT = "gameplay@vehicles@car@in_seat@standard@default@"
+    local SEATS = { [-1] = "front_left", [0] = "front_right", [1] = "rear_left", [2] = "rear_right" }
+    local MOVE = "gameplay@flinch@vehicles@car@in_seat@standard@default@front_left@normal@"
+
+    local function seat_of(who: string): (number?, string?)
+        local car = call("PED::GET_VEHICLE_PED_IS_USING", "h,b->h", who, false)
+        if exists(car) and call("VEHICLE::IS_THIS_MODEL_A_CAR", "u64->b", (call("ENTITY::GET_ENTITY_MODEL", "h->u64", car))) == true then
+            for seat = -1, 2 do
+                if call("VEHICLE::GET_PED_IN_VEHICLE_SEAT", "h,i32->h", car, seat) == who then
+                    return seat, car
+                end
+            end
+        end
+        return nil, nil
+    end
+
+    -- The moves for a hit, the best one first. from: the side it came from.
+    local function moves(seat: number, what: string, from: string): { { string } }
+        local r = IN_SEAT .. SEATS[seat] .. "@normal@reactions@"
+        if what == "out" then
+            return { { r .. "crash_reaction@unconscious", "reaction_01" } }
+        elseif what == "head" then
+            return { { r .. "crash_reaction@injured", "reaction_01" } }
+        end
+        local size = if what == "small" then "small" else "large"
+        local list = { { r .. "shunt@" .. size .. "_from_" .. from, "shunt_02" }, { r .. "crash_reaction@not_injured", "reaction_01" } }
+        if seat == -1 then
+            table.insert(list, 1, { MOVE .. (if what == "small" then "small" else "big") .. "@" .. from, "flinch_a" })
+        end
+        return list
+    end
+
+    local function pick(seat: number, what: string, from: string): (string?, string?)
+        for _, m in moves(seat, what, from) do
+            if anim("dict_exists", m[1]) == true then
+                return m[1], m[2]
+            end
+        end
+        return nil, nil
+    end
+
+    -- So they are loaded by the time it gets there.
+    function Cabin.sets(who: string)
+        local seat = if vise.anim then seat_of(who) else nil
+        if seat then
+            for _, what in { "small", "big", "head", "out" } do
+                for _, from in if what == "small" or what == "big" then { "left", "right" } else { "left" } do
+                    local dict = pick(seat, what, from)
+                    if dict then
+                        anim("request_dict", dict)
+                    end
+                end
+            end
+        end
+    end
+
+    local function stop(c: any)
+        if c.played and exists(c.who) then
+            anim("stop", c.who, c.dict, c.clip, 0.5)
+        end
+        if c.quiet then
+            c.quiet = nil
+            if exists(c.who) then
+                call("PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", "h,b->", c.who, false)
+            end
+        end
+        if c.braked then
+            c.braked = nil
+            if exists(c.car) then
+                call("VEHICLE::STOP_BRINGING_VEHICLE_TO_HALT", "h->", c.car)
+            end
+        end
+    end
+
+    -- What somebody in a car does when it hits them. Nothing if the game has no move for that seat.
+    function Cabin.hit(who: string, fate: string, head: boolean, light: boolean, lie: number, dx: number, dy: number, kind: number): string?
+        local seat, car = nil, nil
+        if vise.anim then
+            seat, car = seat_of(who)
+        end
+        if not seat or dead(who) or fate == "dead" then
+            if fate ~= "dead" then
+                note(if not seat then "in a car: not one the moves are made for" else "in a car: the hit killed them at once")
+            end
+            return nil -- the game has its own way of dying in a car
+        end
+        local fx, fy = call("ENTITY::GET_ENTITY_FORWARD_VECTOR", "h->v3", car)
+        local from = if type(fx) == "number" and dx * fy - dy * fx < 0 then "right" else "left"
+        local what = if fate == "out" or fate == "nap" then "out" elseif light then "small" elseif head then "head" else "big"
+        local dict, clip = pick(seat, what, from)
+        if not dict then
+            return nil
+        end
+        for i = #Cabin.list, 1, -1 do
+            local o = Cabin.list[i]
+            if o.who == who then
+                if o.what == "out" and what ~= "out" then
+                    return "in their seat, out already"
+                end
+                stop(o)
+                table.remove(Cabin.list, i)
+            end
+        end
+        local c: any = { who = who, car = car, what = what, dict = dict, clip = clip, at = now(), fate = fate,
+            till = now() + (if fate == "out" then KO_MS / 1000 elseif fate == "nap" then lie elseif what == "head" then 4.5 else 3.5) }
+        -- Nobody drives on unconscious: the car rolls to a stop. With a hit to the head it only brakes for a moment.
+        -- Never the cast of a mission: they have somewhere to be.
+        if seat == -1 and kind >= 1 and kind <= 6 and (what == "out" or what == "head") then
+            local vx, vy = call("ENTITY::GET_ENTITY_VELOCITY", "h,i32->v3", car, -1)
+            local v = if type(vx) == "number" then math.sqrt(vx * vx + vy * vy) else 0
+            c.quiet, c.braked = true, true
+            call("PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", "h,b->", who, true)
+            call("VEHICLE::BRING_VEHICLE_TO_HALT", "h,f32,i32,b,b->", car, math.clamp(v * 1.2, 4, 30),
+                if what == "out" then math.ceil(math.min(c.till - now(), 120)) else 2, false, false)
+        end
+        table.insert(Cabin.list, c)
+        return "in their seat, " .. (if what == "out" then "passes out" elseif what == "head" then "hurt" else "flinches")
+    end
+
+    function Cabin.update()
+        if vise.anim and now() - (Cabin.warm or -99) > 20 then -- the front seats' moves stay ready, and the ones for a punch
+            Cabin.warm = now()
+            if anim("has_dict_loaded", Soft.SET) ~= true then
+                anim("request_dict", Soft.SET)
+            end
+            for seat = -1, 0 do
+                for _, what in { "small", "big", "head", "out" } do
+                    for _, from in { "left", "right" } do
+                        local dict = pick(seat, what, from)
+                        if dict and anim("has_dict_loaded", dict) ~= true then
+                            anim("request_dict", dict)
+                        end
+                    end
+                end
+            end
+        end
+        for i = #Cabin.list, 1, -1 do
+            local c = Cabin.list[i]
+            local age = now() - c.at
+            local over = now() > c.till
+            if not exists(c.who) or dead(c.who) then
+                c.played = nil -- the game does the rest
+                over = true
+            elseif not in_vehicle(c.who) then
+                over = true
+                if c.what == "out" and now() < c.till then -- pulled out of the car: still out
+                    call("PED::SET_PED_CAN_RAGDOLL", "h,b->", c.who, true)
+                    let_go_of(c.who, "relax", math.min(c.till - now(), 60) * 1000)
+                end
+            elseif not c.played then
+                if anim("has_dict_loaded", c.dict) == true then
+                    local r = anim("play", c.who, c.dict, c.clip, {
+                        upper_body = true, secondary = true, secondary_flags = if c.plain then nil else 1, hold_last_frame = if c.what == "out" then true else nil,
+                        blend_in = 0.06, blend_out = 0.4, rate = if c.what == "small" or c.what == "big" then 1.15 else 1.0,
+                    })
+                    c.played, c.seen_at = true, now()
+                    c.status = if type(r) == "table" then r.status else "none"
+                elseif age > 0.6 and not c.plain then
+                    log_once("the move for a car seat didn't load: " .. c.dict)
+                    over = true
+                else
+                    anim("request_dict", c.dict)
+                end
+            elseif not c.seen then -- the first time a move can take 0.7 s to show (measured 20 Dec): no second try before that
+                local on = call("ENTITY::IS_ENTITY_PLAYING_ANIM", "h,u32,u32,i32->b", c.who, vise.joaat(c.dict), vise.joaat(c.clip), 3) == true
+                if on or now() - c.seen_at > 1.1 then
+                    note(string.format("in a car: %s, %s%s", c.dict:match("reactions@(.+)$") or c.dict:match("normal@(.+)$") or c.dict,
+                        if on then string.format("playing after %.2f s", age) else "not playing (" .. tostring(c.status) .. ")", if c.plain then ", the plain way" else ""))
+                    if on or c.plain then
+                        c.seen = true
+                    else
+                        c.plain, c.played = true, nil
+                    end
+                end
+            elseif c.what == "head" and c.quiet and age > 2.0 then
+                c.quiet = nil -- from here they decide for themselves. Letting go of the brake now would end the move (seen 20 Dec)
+                call("PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", "h,b->", c.who, false)
+            end
+            if over then
+                stop(c)
+                table.remove(Cabin.list, i)
+            end
+        end
+    end
+
+    function Cabin.unload()
+        for _, c in Cabin.list do
+            stop(c)
+        end
+        Cabin.list = {}
+    end
+
+    -- Through the window: straight to them, whatever the car does meanwhile.
+    function Cabin.fly(ped: string, t: Thrown, x: number, y: number, z: number, dt: number)
+        local c = t.through :: any
+        local bx, by, bz = bone_at(c.who, c.bone)
+        if not bx or not can_hit(ped, c.who) or now() - c.at > 0.6 then
+            note("it didn't get to them")
+            t.through = nil
+            end_straight(t)
+            t.calm = now()
+            return
+        end
+        local d = math.max(0.01, dist(x, y, z, bx, by, bz))
+        t.dx, t.dy, t.dz = (bx - x) / d, (by - y) / d, (bz - z) / d
+        t.vx, t.vy, t.vz = t.dx * c.sp, t.dy * c.sp, t.dz * c.sp
+        if d - BODY_M <= c.sp * dt * 0.6 or (c.last and d > c.last + 0.05 and d < 1.5) or (now() - c.at > 0.35 and d < 1.5) then
+            strike(ped, t, c.who)
+            return
+        end
+        c.last = d
+        local vx, vy, vz = call("ENTITY::GET_ENTITY_VELOCITY", "h,i32->v3", c.car, -1)
+        if type(vx) == "number" then
+            t.vx, t.vy, t.vz = t.vx + vx, t.vy + vy, t.vz + vz
+        end
+        push_launch(t)
+    end
+end
+
 -- Did it hurt? If their health didn't move a moment later, it is lowered directly.
-local function update_checks(ped: string)
+function Soft.update_checks(ped: string)
     for i = #checks, 1, -1 do
         local c = checks[i]
         if now() - c.at > 0.3 then
@@ -3143,6 +3668,17 @@ local function update(ped: string, t: Thrown, dt: number): boolean
             -- Picked up the game's own way. (come_back() comes further down.)
             returned = { weapon = t.weapon, at = now(), empty = nil, draw = true, from = picked_weapon(ped), drew = nil, tries = 0 }
         end
+        if (not t.landed or age < 6) and not on_body(ped, t.weapon) or (t.kept and not t.landed) then
+            -- The game took it out of the world by itself (never seen, but then it must not be lost): you get it back at once.
+            local o = owed_for(t.weapon)
+            if o and o.h == t.h then
+                o.ready = now()
+            elseif not o and not t.kept then
+                table.insert(state.owed, { weapon = t.weapon, who = state.who, at = now(), ready = now() + 1, tries = 0 })
+                save_lists()
+            end
+            vise.log(string.format("weapon_throw: %s vanished after %.1f s, %.0f m away%s: it comes back", name_of(t.weapon), age, t.gone, if t.hit then ", after a hit" else ""))
+        end
         return false
     end
     local x, y, z = coords(t.h)
@@ -3156,7 +3692,9 @@ local function update(ped: string, t: Thrown, dt: number): boolean
     end
     if not t.landed then
         local moved = dist(x, y, z, t.x, t.y, t.z) / math.max(dt, 0.001)
-        if not t.hit and (t.straight or math.max(moved, t.speed) > 5.0) then -- the last frame's speed too: it may have bounced already
+        if t.through and not t.hit then
+            Cabin.fly(ped, t, x, y, z, dt)
+        elseif not t.hit and (t.straight or math.max(moved, t.speed) > 5.0) then -- the last frame's speed too: it may have bounced already
             local who, gap, past = find_hit(ped, t, x, y, z)
             local m = t.meet
             if who and (not m or (m.who ~= who and not m.lies)) then
@@ -3169,7 +3707,7 @@ local function update(ped: string, t: Thrown, dt: number): boolean
                 strike(ped, t, m.who)
             end
         end
-        if t.straight then
+        if t.straight and not t.through then
             fly(t, x, y, z, moved, dt)
         end
         calm_down(t, x, y, z, dt)
@@ -3679,20 +4217,31 @@ local function save_settings()
     end
 end
 
--- The menu waits for a key: the next one you press, or Esc to leave it as it was.
+-- The menu waits for a key or a controller button: the next one you press, or Esc to leave it as it was. The menu asks this in
+-- every picture too, so it works while the game is paused. By the real clock.
 local function catch_key()
     local c = catching
     if not c then
         return
     end
-    if vise.input.just_pressed("ESC") or now() > c.till then
+    local t = vise.time.clock()
+    if t > c.till or c.key and vise.input.is_down("ESC") then
         catching = nil
         return
+    elseif not c.key then
+        return -- just chosen: until the key is up again it does nothing
     end
-    for _, k in KEYS do
-        if vise.input.just_pressed(k) and k ~= (if c.key == "throw_key" then cfg.pick_key else cfg.throw_key) then
-            cfg[c.key] = k
-            cfg_changed, catching = now(), nil
+    local held, first = c.held or {}, c.held == nil
+    c.held = held
+    for i, k in if c.pad then PAD_BUTTONS else KEYS do
+        local down = k ~= "off" and (if c.pad then vise.input.pad_is_down(k) else vise.input.is_down(k))
+        if not down then
+            held[k] = nil
+        elseif first then
+            held[k] = true -- held since before: not meant for this
+        elseif not held[k] and (c.pad or k ~= (if c.key == "throw_key" then cfg.pick_key else cfg.throw_key)) then
+            cfg[c.key] = if c.pad then i else k
+            cfg_changed, catching = now(), { till = t + 0.5 }
             return
         end
     end
@@ -3704,8 +4253,9 @@ local function frame(dt: number)
     end
     local busy = catching ~= nil
     catch_key()
-    local pressed = not busy and (vise.input.just_pressed(cfg.throw_key)
-        or cfg.throw_pad > 1 and vise.input.pad_just_pressed(PAD_BUTTONS[cfg.throw_pad]))
+    local pressed = vise.input.just_pressed(cfg.throw_key)
+        or cfg.throw_pad > 1 and vise.input.pad_just_pressed(PAD_BUTTONS[cfg.throw_pad])
+    pressed = pressed and not busy
     local picking = vise.input.just_pressed(cfg.pick_key) or vise.input.pad_just_pressed(PICK_PAD)
     if picking then
         Prompt.pad = not vise.input.just_pressed(cfg.pick_key)
@@ -3729,15 +4279,17 @@ local function frame(dt: number)
             table.remove(state.thrown, i)
         end
     end
-    update_falls(ped)
-    update_cold()
-    update_steady()
-    update_checks(ped)
+    Soft.update_falls(ped)
+    Soft.update_reels()
+    Soft.update_cold()
+    Soft.update_steady()
+    Soft.update_checks(ped)
     Glass.update()
     Dent.update()
     Slow.update()
     Time.Load.update(ped)
     Body.update()
+    Cabin.update()
     update_answers(ped)
     update_sounds()
     if preview == "car" then
@@ -3933,11 +4485,17 @@ local show_more, reset_at = false, -9.0
 
 local function menu_item(s: Setting)
     local v, changed = cfg[s.key], false
-    if s.pick then
+    if s.pick or s.pad then
         if catching and catching.key == s.key then
-            vise.ui.button(s.label .. ": press a key (Esc: cancel)")
-        elseif vise.ui.button(s.label .. ": " .. v) then
-            catching = { key = s.key, till = now() + 10 }
+            vise.ui.button(s.label .. (if s.pad then ": press a button now (Esc: cancel)" else ": press a key now (Esc: cancel)"))
+            if s.pad and v ~= 1 then
+                vise.ui.same_line()
+                if vise.ui.button("No button") then
+                    v, changed, catching = 1, true, nil
+                end
+            end
+        elseif vise.ui.button(string.format("%s: %s  (click to change)", s.label, if s.pad then (s.choices :: any)[v] else v)) then
+            catching = { key = s.key, pad = s.pad, till = vise.time.clock() + 10 }
         end
     elseif s.choices then
         if vise.ui.button(s.label .. ": " .. s.choices[v]) then
@@ -3972,6 +4530,7 @@ local function menu_items(more: boolean)
 end
 
 vise.ui.on_menu(function()
+    catch_key()
     vise.ui.window("Weapon Throw", function()
         vise.ui.text("Hold aim and press " .. cfg.throw_key .. " to throw")
         menu_items(false)
@@ -4016,6 +4575,7 @@ end)
 vise.on_unload(function(reason: string)
     if reason ~= "shutdown" then
         pcall(update_sounds, true)
+        pcall(Cabin.unload)
         for who in steady do
             pcall(vise.native.call, "PED::SET_PED_CAN_RAGDOLL", "h,b->", who, true)
         end
@@ -4035,4 +4595,4 @@ vise.on_unload(function(reason: string)
     end
 end)
 
-vise.log("weapon_throw 0.33.0: hold aim and press " .. cfg.throw_key .. " to throw")
+vise.log("weapon_throw 0.36.0: hold aim and press " .. cfg.throw_key .. " to throw")
