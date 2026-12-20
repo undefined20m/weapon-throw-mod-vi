@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.39.1
+
+- Dents stay. Before, many of them disappeared right after the hit.
+- A weapon that dents a car no longer bounces off something unseen next to it.
+
 ## 0.39.0
 
 - Two people on one motorcycle: a hit that only hurt them before now knocks them off. Hit the one in front, and the one behind falls too.

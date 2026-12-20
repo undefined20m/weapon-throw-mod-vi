@@ -1,6 +1,6 @@
 # Weapon Throw for GTA VI
 
-Throw the gun, bat or tool in your hands at people, windows and cars. A story mode mod, written as a Luau script for [VISE](https://github.com/letilav0/VISE). Version 0.39.0.
+Throw the gun, bat or tool in your hands at people, windows and cars. A story mode mod, written as a Luau script for [VISE](https://github.com/letilav0/VISE). Version 0.39.1.
 
 It uses only the game's own animations and sounds, and changes no game files.
 

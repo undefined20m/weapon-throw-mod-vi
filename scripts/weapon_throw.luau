@@ -1,4 +1,4 @@
--- Weapon Throw 0.39.0 for GTA VI (game build 1.0.2.1), a Luau script for VISE 0.9.0 or newer.
+-- Weapon Throw 0.39.1 for GTA VI (game build 1.0.2.1), a Luau script for VISE 0.9.0 or newer.
 -- MIT licence, see weapon_throw/LICENSE.txt. The table of weapon names comes from Kerosene (MIT), see the same file.
 --
 --   Hold aim (right click / LT) and press T : throw the gun, bat or tool in your hands.
@@ -662,6 +662,8 @@ local function remove_object(h: any)
     end
 end
 
+local Dent: any = { list = {}, blocks = {} } -- dents in cars; blocks: the hidden ones that make them, no look may see those
+
 -- The first thing on a line: where, which way it faces, what it is, its material. Options 7 looks through glass, 4 doesn't.
 local no_material = false
 local function probe(ax: number, ay: number, az: number, bx: number, by: number, bz: number, ignore: string, options: number): (number?, number, number, number, number, number, string, number)
@@ -677,8 +679,18 @@ local function probe(ax: number, ay: number, az: number, bx: number, by: number,
             status = call("SHAPETEST::GET_SHAPE_TEST_RESULT", "i32,buf,buf,buf,buf,b->u32", test, hit, pos, normal, ent, false)
         end
         if status == 2 and buffer.readu8(hit, 0) ~= 0 then
+            local what = buffer.readstring(ent, 0, 16)
+            if Dent.blocks[what] then -- on from a bit further
+                local dx, dy, dz = bx - ax, by - ay, bz - az
+                local all = math.max(math.sqrt(dx * dx + dy * dy + dz * dz), 0.001)
+                local k = (math.sqrt((buffer.readf32(pos, 0) - ax) ^ 2 + (buffer.readf32(pos, 4) - ay) ^ 2 + (buffer.readf32(pos, 8) - az) ^ 2) + 0.03) / all
+                if k >= 1 then
+                    return nil, 0, 0, 0, 0, 0, NOBODY, 0
+                end
+                return probe(ax + dx * k, ay + dy * k, az + dz * k, bx, by, bz, ignore, options)
+            end
             return buffer.readf32(pos, 0), buffer.readf32(pos, 4), buffer.readf32(pos, 8), buffer.readf32(normal, 0), buffer.readf32(normal, 4),
-                buffer.readf32(normal, 8), buffer.readstring(ent, 0, 16), buffer.readu32(material, 0)
+                buffer.readf32(normal, 8), what, buffer.readu32(material, 0)
         end
     end
     return nil, 0, 0, 0, 0, 0, NOBODY, 0
@@ -1774,7 +1786,6 @@ end
 
 -- A dent is the game's own: it comes from the weight that hits the car and from how soft the car is (its dent scale, 1 for
 -- every car). So for the moment of the hit the weapon is heavy and the car soft. "boost" grows while hits leave no dent.
-local Dent: any = { list = {} }
 
 function Dent.read(car: string): (number, number)
     return call("VEHICLE::_GET_VEHICLE_PERMANENT_DEFORMATION", "h->f32", car) or 0, call("VEHICLE::GET_VEHICLE_BODY_HEALTH", "h->f32", car) or 0
@@ -1796,7 +1807,8 @@ end
 -- A concrete block that nobody sees. (Bullets do it too, but are heard as gunshots.)
 Dent.WAYS = { "block" }
 
--- What this hit leaves on the car: how fast the block is (m/s), how soft the car, if it goes away at once, if marks are wiped off.
+-- What this hit leaves on the car: how fast the block is (m/s), how soft the car, if it goes away at once. What you see are the marks
+-- it leaves: they are never wiped off.
 function Dent.mix(d: any)
     local r, big = math.random(), not SMALL[d.gun]
     local function from(a: number, b: number): number
@@ -1804,10 +1816,8 @@ function Dent.mix(d: any)
     end
     if r < (if big then 0.15 else 0.3) then
         d.kind, d.v, d.soft = "only a mark", from(8, 11), 0.3
-    elseif r < 0.72 then
-        d.kind, d.v, d.soft, d.brief, d.clean = "a dent", from(12, 16), from(0.7, 1 + 0.4 * cfg.dent), true, true
     elseif r < 0.94 then
-        d.kind, d.v, d.soft, d.brief = "a dent and a mark", from(12, 16), from(0.7, 1 + 0.4 * cfg.dent), true
+        d.kind, d.v, d.soft, d.brief = "a dent", from(12, 16), from(0.7, 1 + 0.4 * cfg.dent), true
     else
         d.kind, d.v, d.soft = "a bigger dent", from(15, 17), 1 + 0.6 * cfg.dent
     end
@@ -1842,6 +1852,9 @@ function Dent.find_block(x: number, y: number, z: number, far: number): string?
 end
 
 function Dent.remove(h: string?)
+    if h then
+        Dent.blocks[h] = nil
+    end
     if h and exists(h) then
         call("ENTITY::DELETE_ENTITY", "buf->", buffer.fromstring(h))
     end
@@ -1868,6 +1881,7 @@ function Dent.come(d: any): boolean
     if not h then
         return false
     end
+    Dent.blocks[h] = true
     d.block, d.came, d.fast, d.hid = h, now(), 0, now()
     call("ENTITY::SET_ENTITY_VISIBLE", "h,b->", h, false)
     call("PHYSICS::SET_DISABLE_BREAKING", "h,b->", h, true) -- its pieces could be seen
@@ -1980,6 +1994,7 @@ function Dent.step(d: any, way: string): boolean
             return true
         end
     elseif d.block then
+        Dent.blocks[d.block] = nil
         d.how, d.block = "broke", nil
         return true
     end
@@ -2034,6 +2049,13 @@ function Dent.update()
         end
     end
     Dent.hold()
+    local seen = Dent.seen
+    if seen and now() - seen.at > 1 then
+        Dent.seen = nil
+        if exists(seen.car) then
+            note("a second later the car has marks: " .. tostring(call("VEHICLE::_DOES_VEHICLE_HAVE_DAMAGE_DECALS", "h->b", seen.car) == true))
+        end
+    end
     for i = #Dent.list, 1, -1 do
         local d = Dent.list[i]
         local way = d.ways[d.n]
@@ -2053,12 +2075,7 @@ function Dent.update()
                 d.moved = if jx then math.sqrt((jx - d.cx) ^ 2 + (jy - d.cy) ^ 2) else 0
                 note(string.format("dent: %s (%.0f m/s, softness %.1f)%s, shows in the numbers: %s, bent %.4f -> %.4f, body health %.4f -> %.4f, marks %s -> %s, the car moves at %.2f m/s, moved %.3f m", d.kind, d.v, d.soft, if d.how then " (" .. d.how .. ")" else "", if bent then "YES" else "no", d.dents, dents, d.body, body,
                     tostring(d.marks), tostring(call("VEHICLE::_DOES_VEHICLE_HAVE_DAMAGE_DECALS", "h->b", d.car) == true), math.sqrt((vx or 0) ^ 2 + (vy or 0) ^ 2), d.moved))
-                if d.clean then
-                    local hx, hy, hz = Dent.spot(d)
-                    if hx then
-                        call("GRAPHICS::REMOVE_DECALS_IN_RANGE", "v3,f32->", hx, hy, hz, 0.4)
-                    end
-                end
+                Dent.seen = { car = d.car, at = now() }
             end
             d.n += 1
             d.began, d.how, d.ended = nil, nil, nil
@@ -4827,4 +4844,4 @@ vise.on_unload(function(reason: string)
     end
 end)
 
-vise.log("weapon_throw 0.39.0: hold aim and press " .. cfg.throw_key .. " to throw")
+vise.log("weapon_throw 0.39.1: hold aim and press " .. cfg.throw_key .. " to throw")
