@@ -1,6 +1,6 @@
 # Weapon Throw for GTA VI
 
-Throw the gun, bat or tool in your hands at people, windows and cars. A story mode mod, written as a Luau script for [VISE](https://github.com/letilav0/VISE). Version 0.39.1.
+Throw the gun, bat or tool in your hands at people, windows and cars. A story mode mod, written as a Luau script for [VISE](https://github.com/letilav0/VISE). Version 0.41.3.
 
 It uses only the game's own animations and sounds, and changes no game files.
 
@@ -15,7 +15,7 @@ For single player only.
 ## Install
 
 1. Close the game.
-2. Press **Code > Download ZIP** at the top of this page and open the zip.
+2. Download the ZIP from [Releases](https://github.com/undefined20m/weapon-throw-mod-vi/releases) and open it.
 3. Copy the `scripts` folder from it into your runner folder, the one that holds the runner's `.exe` and VISE's own `scripts` folder. For VODKA that is the folder with `vodka.exe`. Let Windows merge the two `scripts` folders.
 
 The files end up like this:
@@ -44,7 +44,8 @@ To change a key, click it under **Keys** in the menu and press the new one. Esc 
 
 ## What it does
 
-- It flies to the crosshair, breaks windows, dents cars and bounces off walls.
+- It arcs toward the crosshair, breaks windows, dents cars and bounces off walls. Throws at people in vehicles travel straight.
+- To throw during a slide, hold aim and press **T** or your configured throw button. Slide 0.36.3 or newer coordinates the hand swing and release, including in Focus. With Slide 0.36.0 the usual standing throw still plays.
 - A hit to the head knocks people down, and some stay down. A pistol to the body makes them stumble. Anything bigger knocks them over.
 - People in cars and on motorcycles can be hit too. A closed side window or windscreen breaks, and the weapon goes on to whoever sits behind it. A knocked-out driver's car rolls to a stop.
 - Knives, grenades and balls keep the game's own throw.
@@ -121,8 +122,8 @@ To change a key, click it under **Keys** in the menu and press the new one. Esc 
 | Setting | Default | Range | What it does |
 |---|---|---|---|
 | Out for a while: about (s) | 12 | 3 to 60 | How long "out for a while" is, roughly. |
-| Throw speed (m/s) | 32 | 15 to 60 | How fast it leaves your hand. |
-| Flies straight for (m) | 12 | 0 to 60 | It flies in a line for this long, then starts to fall. |
+| Throw speed (m/s) | 32 | 15 to 60 | Base speed for a pistol. Heavier weapons launch more slowly. |
+| Flies straight for (m) | 12 | 0 to 60 | Base distance where the arc returns to the aim line. A nearby target can extend it. |
 | Drop after that, 1 = real | 1.5 | 0.5 to 4 | How fast it falls after that. |
 | Bigger ones slow down sooner, 0 = not | 1 | 0 to 3 | Heavy weapons lose speed and drop earlier. 0 treats all the same. |
 | Bounce | 0.3 | 0 to 1 | How much it springs back from walls. |
@@ -149,7 +150,13 @@ To change a key, click it under **Keys** in the menu and press the new one. Esc 
 3. Delete `weapon_throw.luau` and the `weapon_throw` folder from `scripts`.
 4. To remove the settings too, delete `weapon_throw.json` from `scripts/.data`.
 
+## Throwing during a slide
+
+For the slide throw animation, leave **Aim and shoot during it** and **The gun points at the crosshair** on in Slide. Leave **Throw animation** on in Weapon Throw. All three are on by default.
+
 ## Known limits
+
+- Some picked-up guns, including the Klose K17, can leave the hand without a visible arm swing during a slide. With detailed Slide logging enabled, look for “throw arm not guided” in `vise.log`.
 
 - Another game build can break the mod, because it calls the game's functions directly.
 

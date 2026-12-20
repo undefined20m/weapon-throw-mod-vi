@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.41.3
+
+- Thrown weapons arc down toward the aim point. A throw at someone in a vehicle still travels straight through the window.
+- Heavier weapons leave the hand more slowly and arc higher. With default settings a rifle leaves at about 20 m/s and a pistol at 32 m/s. Hit strength at the same distance stays the same.
+- With **Football pass** or **Hard football pass** and automatic release, the hand swings back past the ear with the elbow bent. The fingers keep their grip until release, then the arm follows through across the body.
+- To throw during a slide, hold aim and press **T** or your configured throw button. Slide 0.36.3 or newer coordinates the hand swing and release, including in Focus. With Slide 0.36.0 the usual standing throw still plays.
+
+### Known issues
+
+- Some picked-up guns, including the Klose K17, can leave the hand without a visible arm swing during a slide. With detailed Slide logging enabled, look for “throw arm not guided” in `vise.log`.
+
 ## 0.39.1
 
 - Dents stay. Before, many of them disappeared right after the hit.

@@ -1,9 +1,10 @@
--- Weapon Throw 0.39.1 for GTA VI (game build 1.0.2.1), a Luau script for VISE 0.9.0 or newer.
+-- Weapon Throw 0.41.3 for GTA VI (game build 1.0.2.1), a Luau script for VISE 0.9.0 or newer.
 -- MIT licence, see weapon_throw/LICENSE.txt. The table of weapon names comes from Kerosene (MIT), see the same file.
 --
 --   Hold aim (right click / LT) and press T : throw the gun, bat or tool in your hands.
 --
--- It flies straight. A hit to the head knocks people down: some get up again, others are knocked out, and a bigger
+-- It arcs toward the aim point and flies straight at vehicle occupants.
+-- A head hit knocks people down. Some get up again, others are knocked out, and a bigger
 -- weapon may kill. A small weapon (pistol, revolver, flare gun, stun gun) to
 -- the body makes them stumble, anything bigger knocks them down too, with more force and damage. Then they run off or
 -- fight back. It breaks glass
@@ -385,12 +386,20 @@ type Thrown = {
     people_at: number?,
     closest: number?, -- how near it came to anyone, for the log
     top: number?,
+    palm: {number}?, -- standing throw, retained for a delayed detach
+    arc: number?, -- how fast it falls on the straight part (m/s each second)
+    v0: number?, -- the speed it left the hand at
 }
 type Owed = { weapon: number, who: string, at: number?, ready: number, h: string?, tries: number, kept: boolean?, put_at: number?, clear: boolean?, wanted: boolean?, again: boolean?, blocked: string?, no_block: boolean?,
     id: string?, phase: string?, phase_at: number?, picked: boolean?, twin: boolean?, hidden: { [number]: boolean }? }
 type Aside = { weapon: number, id: string, who: string, loads: number }
 type Away = { weapon: number, who: string? }
 type Windup = {
+    owner: string, firearm: boolean, layered: boolean?, grip: boolean?, checkedGrip: boolean?,
+    toss: number?, -- time to reach extension on a coordinated sliding throw
+    let_go: boolean?, -- Slide's whip has got to the point of letting go
+    led: boolean?, -- Slide guides the arm on this toss and says when to let go
+    overhand: boolean?, cast: any, opts: any?, -- opts: how its clip was started
     off: number?, -- how far you were from facing the target
     weapon: number, at: number, playing: boolean, dict: string, clip: string,
     seen: boolean?, plain: boolean?, -- its move was seen running; it isn't in the second place
@@ -1304,6 +1313,12 @@ local function times(weapon: number, rifle: number, part: number?): number
     return 1 + (rifle - 1) * (if SMALL[weapon] then 0 else HEFT[weapon] or 0.4) * (part or 1)
 end
 
+-- How fast it leaves the hand: a pistol at the set speed, a rifle at about 20 m/s with the speeds set at first, heavier
+-- ones slower still ("Bigger ones slow down sooner" at 0: all alike). It hits as hard: see strike().
+local function launch_speed(weapon: number): number
+    return cfg.speed / (1 + 0.6 * (if SMALL[weapon] then 0 else HEFT[weapon] or 0.4) * cfg.tire)
+end
+
 local function push_launch(t: Thrown)
     t.pushes += 1
     set_velocity(t.h, t.vx, t.vy, t.vz)
@@ -1316,10 +1331,161 @@ end
 local DRAG = 1.0 -- part of the speed lost each second
 local NEAR_M = 25 -- what you aim at within this far is hit in a straight line
 
+local Grip: any = { dict = "gameplay@combat@weapon@grip@primary@pistol@2h@normal@default@rh", clip = "grip_mid",
+    hand = part_id("SKEL_R_Hand"), shoulder = part_id("SKEL_R_UpperArm"), slideGun = 0, expires = -1 }
+
+-- The football clip has its own ball track. Once it separates from the
+-- hand, the weapon entity is no longer a reliable guide to the wrist.
+function Grip.reach(ped: string, sx: number, sy: number, sz: number, x: number, y: number, z: number)
+    local k = 0.615 / math.max(0.615, math.sqrt(x*x + y*y + z*z))
+    call("PED::SET_IK_TARGET", "h,i32,h,i32,v3,i32,i32,i32->", ped, 4, NOBODY, -1,
+        sx + k*x, sy + k*y, sz + k*z, 2, 55, 160)
+end
+
+function Grip.curve(t: number,a: number,b: number,c: number,d: number): number
+    local u=1-t
+    return u*u*u*a+3*u*u*t*b+3*u*t*t*c+t*t*t*d
+end
+
+-- In the shoulder frame the hand travels out around the elbow, behind the
+-- ear, then forward. Match the upward tangents at the join. The elbow stays
+-- bent on the way back and extends only as the hand passes the face.
+function Grip.arc(c: any,phase: number): (number,number,number)
+    local h=c.ear
+    if phase<0.61 then
+        local t=math.clamp((phase-0.15)/0.46,0,1)
+        return Grip.curve(t,c.front,c.front-0.10,-0.19,-0.19),
+            Grip.curve(t,c.side,c.side+0.14,0.29,0.25),
+            Grip.curve(t,c.up,c.up-0.035,h-0.12,h)
+    end
+    local t=math.clamp((phase-0.61)/0.39,0,1)
+    return Grip.curve(t,-0.19,-0.19,0.25,0.53),
+        Grip.curve(t,0.25,0.216,0.105,0.055),
+        Grip.curve(t,h,h+0.102,h+0.15,h+0.05)
+end
+
+function Grip.sweep(ped: string, w: Windup, phase: number): boolean?
+    if not w.overhand or phase < 0.15 then return nil end
+    local sx, sy, sz = bone_at(ped, Grip.shoulder)
+    local x, y, z = bone_at(ped, Grip.hand)
+    local headX, _, head = bone_at(ped, HEAD)
+    if not sx or not x or not headX or dist(sx,sy,sz,x,y,z) > 0.85 then
+        w.cast = nil
+        return nil
+    end
+    if not w.cast then
+        w.cast = {front=(x-sx)*w.dx+(y-sy)*w.dy,side=(x-sx)*w.dy-(y-sy)*w.dx,
+            up=z-sz,ear=math.clamp(head-sz+0.04,0.215,0.28)}
+    end
+    local c = w.cast
+    local front,side,up=Grip.arc(c,phase)
+    Grip.reach(ped,sx,sy,sz,w.dx*front+w.dy*side,w.dy*front-w.dx*side,up)
+    local ahead = (x-sx)*w.dx + (y-sy)*w.dy
+    c.palm = {x,y,z}
+    c.height = z-head
+    c.offset = {x-sx,y-sy,z-sz}
+    -- Hold through the backswing. Release on measured forward travel, not
+    -- simply because the palm has reached its highest point.
+    local advancing=c.ahead and ahead>c.ahead+0.001
+    if c.ahead and phase>0.75 then c.reversal=math.max(c.reversal or 0,c.ahead-ahead) end
+    c.ahead=ahead
+    return phase>=0.86 and z>=head+0.035 and ahead>=0.30 and (advancing or phase>=0.99)
+end
+
+-- After the weapon leaves the hand the arm goes on: first out along the way the weapon flies, then down across the
+-- body to the other hip. Ahead, right and up of the shoulder, in metres; the first two points keep the hand on the
+-- weapon's line, so arm and weapon are seen to part there.
+function Grip.follow_at(f: any, t: number): (number, number, number)
+    local e = 1 - (1 - t) ^ 2.2 -- fast at first, as fast as the hand that let go, then slowing down
+    local s, d = f.start, f.way
+    return Grip.curve(e, s[1], s[1] + 0.30 * d[1], 0.62, 0.30),
+        Grip.curve(e, s[2], s[2], -0.10, -0.26),
+        Grip.curve(e, s[3], s[3] + 0.30 * d[3], math.clamp(-0.12 + 0.3 * d[3], -0.3, 0.05), -0.40)
+end
+
+-- Every frame of the follow-through. Taking the weapon out of the hand switches you to bare hands, and that can end the
+-- throw's clip at once: in game (20 Dec) the arm hung by the side in the very next frame. Then the clip goes on from
+-- where it was, so the arm finishes the throw instead of dropping.
+function Grip.follow(ped: string)
+    local f = Grip.following
+    if not f then return end
+    local age = now() - f.at
+    local t = age / f.duration
+    if ped ~= f.owner or t >= 1 or windup or Grip.slideGun ~= 0 or call("PED::IS_PED_RAGDOLL", "h->b", ped) == true then
+        Grip.end_follow(if t >= 1 then "to the end" else "cut short", windup ~= nil)
+        return
+    end
+    if f.dict then
+        local on = call("ENTITY::IS_ENTITY_PLAYING_ANIM", "h,u32,u32,i32->b", ped, vise.joaat(f.dict), vise.joaat(f.clip), 3)
+        table.insert(f.seen, if on == true then "+" elseif on == false then "-" else "?")
+        if on == false and not f.again and f.phase and age < 0.2 then
+            f.again = true
+            local o = table.clone(f.opts)
+            o.start_phase = math.clamp(f.phase * (1 + age / f.since), 0, 0.97)
+            o.blend_in = 0.03
+            local r = anim("play", ped, f.dict, f.clip, o)
+            f.restarted = string.format("%.2f, %s", o.start_phase, if type(r) == "table" then tostring(r.status) else "no answer")
+        end
+    end
+    if not f.start then return end
+    local sx, sy, sz = bone_at(ped, Grip.shoulder)
+    if not sx then return end
+    local a, b, c = Grip.follow_at(f, t)
+    Grip.reach(ped, sx, sy, sz, f.dx * a + f.dy * b, f.dy * a - f.dx * b, c)
+    local x, y, z = bone_at(ped, Grip.hand)
+    if x then
+        local ha, hb, hc = (x - sx) * f.dx + (y - sy) * f.dy, (x - sx) * f.dy - (y - sy) * f.dx, z - sz
+        f.miss += math.sqrt((ha - a) ^ 2 + (hb - b) ^ 2 + (hc - c) ^ 2)
+        f.n += 1
+        if f.n % 2 == 1 then
+            table.insert(f.hand, string.format("%.0f/%.0f/%.0f", ha * 100, hb * 100, hc * 100))
+        end
+    end
+end
+
+-- The follow-through is over and the hand is let go. After an overhand throw the clip blends out (a stop takes the
+-- rate, 1 / seconds); the other styles end their clip on their own, as before. keep: a new move is starting.
+function Grip.end_follow(how: string, keep: boolean?)
+    local f = Grip.following
+    if not f then return end
+    Grip.following = nil
+    if f.start and not keep and exists(f.owner) then
+        anim("stop", f.owner, f.dict, f.clip, 1 / 0.22)
+    end
+    note(string.format("follow-through %.2f of %.2f s, %s: clip in each frame %s%s", now() - f.at, f.duration, how,
+        table.concat(f.seen), if f.restarted then ", started again at " .. f.restarted else ""))
+    if f.n > 0 then
+        note(string.format("follow-through hand, cm ahead/right/up of the shoulder: %s; %.0f cm from where it was led on average",
+            table.concat(f.hand, " "), 100 * f.miss / f.n))
+    end
+end
+
+function Grip.origin(ped: string, t: Thrown, x: number, y: number, z: number): (number,number,number)
+    local a = t.palm
+    t.palm = nil
+    -- Only a weapon taken out of the hand: a dropped one moved by the script is put on the ground by the game in the next
+    -- frame (every overhand throw of a dropped rifle, 0.40.4 to 0.40.8). Left where the game dropped it, it flew.
+    if not a or not t.kept or t.ped ~= ped or now()-t.at > 0.15 or dist(x,y,z,a[1],a[2],a[3]) < 0.10 then return x,y,z end
+    local px,py,pz = coords(ped)
+    if px and dist(px,py,pz,a[1],a[2],a[3]) < 1.75 and call("ENTITY::IS_ENTITY_ATTACHED", "h->b", t.h) == false then
+        call("ENTITY::SET_ENTITY_COORDS_NO_OFFSET", "h,v3,b,b,b,f32->", t.h, a[1],a[2],a[3],false,false,false,0.0)
+        local nx,ny,nz = coords(t.h)
+        if nx then return nx,ny,nz end
+    end
+    return x,y,z
+end
+
+-- A dropped weapon flies at once from where the game dropped it, as up to 0.40.3: waiting a frame for the game didn't
+-- help, it was the script moving it to the palm that put it on the ground (see Grip.origin).
+function Grip.defer(t: Thrown): boolean
+    return false
+end
+
 local function launch(ped: string, t: Thrown, x: number, y: number, z: number)
     local dx, dy, dz = t.tx - x, t.ty - y, t.tz - z
     local d = math.max(0.1, math.sqrt(dx * dx + dy * dy + dz * dz))
-    t.sp, t.dx, t.dy, t.dz = cfg.speed, dx / d, dy / d, dz / d
+    t.sp, t.dx, t.dy, t.dz = launch_speed(t.weapon), dx / d, dy / d, dz / d
+    t.v0 = t.sp
     if t.target and in_vehicle(t.target) then
         Cabin.sets(t.target)
     end
@@ -1335,6 +1501,20 @@ local function launch(ped: string, t: Thrown, x: number, y: number, z: number)
         far += math.max(0, math.min(d + 1, near) - far) * math.clamp((near + 15 - d) / 15, 0, 1)
     end
     t.launched, t.straight, t.gone, t.reach = now(), true, 0, far
+    t.arc = nil
+    if not (t.target and in_vehicle(t.target)) then -- into a car it goes in a line, through the window
+        -- A thrown weapon goes in an arc, not in a line: higher the slower it is. It leaves a little upward and falls back
+        -- onto the line to the aimed point where the straight part ends, so it still gets there (at a person: right at them).
+        local flat = math.sqrt(t.vx * t.vx + t.vy * t.vy)
+        local g = 9.8 * cfg.drop
+        if flat > 5 and far > 1 then
+            local time = math.min(math.min(far, d) / t.sp, 1.2) -- to where the straight part ends
+            t.vz += 0.5 * g * time
+            local sp = math.sqrt(t.vx * t.vx + t.vy * t.vy + t.vz * t.vz)
+            t.sp, t.dx, t.dy, t.dz = sp, t.vx / sp, t.vy / sp, t.vz / sp
+            t.arc = g
+        end
+    end
     call("ENTITY::SET_ENTITY_NO_COLLISION_ENTITY", "h,h,b->", t.h, ped, false)
     call("ENTITY::FREEZE_ENTITY_POSITION", "h,b->", t.h, false)
     call("ENTITY::SET_ENTITY_DYNAMIC", "h,b->", t.h, true)
@@ -2343,6 +2523,12 @@ local function fly(t: Thrown, x: number, y: number, z: number, moved: number, dt
     else
         if t.gone > t.reach then
             bend(t, dt)
+        elseif t.arc then -- the arc: falling from the start, without slowing down (it left slower already)
+            t.vz -= t.arc * dt
+            local sp = math.sqrt(t.vx * t.vx + t.vy * t.vy + t.vz * t.vz)
+            if sp > 0.5 then
+                t.sp, t.dx, t.dy, t.dz = sp, t.vx / sp, t.vy / sp, t.vz / sp
+            end
         elseif t.tire > 0 and t.gone > 8 then -- still straight, but losing speed already
             local keep = math.exp(-0.4 * t.tire * dt)
             t.sp, t.vx, t.vy, t.vz = t.sp * keep, t.vx * keep, t.vy * keep, t.vz * keep
@@ -2358,6 +2544,8 @@ local function release(ped: string, weapon: number, w: Windup?)
     if not px or held_weapon(ped) ~= weapon then
         return
     end
+    -- How far through its clip the throw is, read while the weapon is still in the hand: the follow-through may need it.
+    local clip_at = if w and w.playing then call("ENTITY::GET_ENTITY_ANIM_CURRENT_TIME", "h,u32,u32->f32", ped, vise.joaat(w.dict), vise.joaat(w.clip)) else nil
     local tx, ty, tz, aimed = aim_point(ped, px, py, pz)
     if not tx then
         return
@@ -2371,17 +2559,18 @@ local function release(ped: string, weapon: number, w: Windup?)
             -- Where they and the weapon are at the same time: |way + v * s| = speed * s.
             local wx, wy, wz = ax - px, ay - py, az - pz
             local b, c = wx * vx + wy * vy + wz * vz, wx * wx + wy * wy + wz * wz
-            local s, sp = 0, cfg.speed
-            local k = 0.4 * (if SMALL[weapon] then 0 else HEFT[weapon] or 0.4) * cfg.tire
+            local s, sp = 0, launch_speed(weapon)
+            local v0 = sp
+            local k = if in_vehicle(aimed) then 0.4 * (if SMALL[weapon] then 0 else HEFT[weapon] or 0.4) * cfg.tire else 0 -- an arc doesn't slow down
             for _ = 1, 4 do
                 local a = sp * sp - (vx * vx + vy * vy + vz * vz)
                 local root = b * b + a * c
                 s = if a > 1 and root >= 0 then math.clamp((b + math.sqrt(root)) / a, 0, 2) else 0 -- someone faster than the weapon: aimed at as they are
-                local slowing = s - 8 / cfg.speed
+                local slowing = s - 8 / v0
                 if k == 0 or slowing <= 0 then
                     break
                 end
-                sp = (8 + cfg.speed * (1 - math.exp(-k * slowing)) / k) / s -- on average, a heavy one gets slower on the way
+                sp = (8 + v0 * (1 - math.exp(-k * slowing)) / k) / s -- on average, a heavy one gets slower on the way
             end
             tx, ty, tz = ax + vx * s, ay + vy * s, az + vz * s
             lead = dist(ax, ay, az, tx, ty, tz)
@@ -2418,6 +2607,13 @@ local function release(ped: string, weapon: number, w: Windup?)
         x = px, y = py, z = pz, tx = tx, ty = ty, tz = tz, speed = 0, rest = 0, target = aimed,
     }
     table.insert(state.thrown, t)
+    if w and w.cast and w.cast.palm then
+        local palm = w.cast.palm
+        t.palm = palm
+        w.hx,w.hy,w.hz = palm[1],palm[2],palm[3]
+    elseif w and w.toss and w.hx then
+        t.palm={w.hx,w.hy,w.hz}
+    end
     if #state.thrown > MAX_TRACKED then
         table.remove(state.thrown, 1) -- it stays in the world, the script only stops watching it
     end
@@ -2434,10 +2630,20 @@ local function release(ped: string, weapon: number, w: Windup?)
         save_lists()
     end
     -- Often it is in the world at once: then it flies on from the hand without a pause.
-    local off = ""
-    if exists(h) then
+    local deferred=Grip.defer(t)
+    local off = if deferred then ", waiting for drop placement" else ""
+    if not deferred and exists(h) then
         local x, y, z = coords(h)
         if x then
+            -- A dropped weapon can be relocated by the game. Only correct a
+            -- detached slide throw with a valid, nearby palm measurement.
+            if w and w.toss and w.hx and dist(px,py,pz,w.hx,w.hy,w.hz) < 1.65
+                and dist(x,y,z,w.hx,w.hy,w.hz) > 0.32 and call("ENTITY::IS_ENTITY_ATTACHED", "h->b", h) == false then
+                call("ENTITY::SET_ENTITY_COORDS_NO_OFFSET", "h,v3,b,b,b,f32->", h, w.hx, w.hy, w.hz, false, false, false, 0.0)
+                local nx, ny, nz = coords(h)
+                if nx then x,y,z = nx,ny,nz end
+            end
+            x,y,z = Grip.origin(ped,t,x,y,z)
             launch(ped, t, x, y, z)
             -- The sounds of what is in the way, so they are loaded when it gets there.
             local hit, _, _, _, _, _, ent, material = probe(x, y, z, x + t.dx * 40, y + t.dy * 40, z + t.dz * 40, t.h, 4)
@@ -2449,6 +2655,30 @@ local function release(ped: string, weapon: number, w: Windup?)
                 off = string.format(", %.2f m from the hand", dist(x, y, z, w.hx, w.hy, w.hz))
             end
         end
+    end
+    -- The throw's clip plays on through the follow-through; it is not stopped here.
+    if w and w.playing and not w.toss then
+        local dx, dy, dz = if t.launched then t.dx else w.dx, if t.launched then t.dy else w.dy, if t.launched then t.dz else 0
+        local flat = math.sqrt(dx * dx + dy * dy)
+        if flat < 0.2 then
+            dx, dy, dz, flat = w.dx, w.dy, 0, 1
+        end
+        local f: any = { owner = ped, dx = dx / flat, dy = dy / flat, way = { flat, 0, dz }, at = now(),
+            duration = math.clamp(0.75 / cfg.anim_rate, 0.30, 0.60), dict = w.dict, clip = w.clip, opts = w.opts or {},
+            since = math.max(0.05, t.at - w.at), seen = {}, hand = {}, miss = 0, n = 0 }
+        if type(clip_at) == "number" and clip_at > 0.05 and clip_at < 0.95 then
+            f.phase = clip_at
+        end
+        local c = w.cast
+        if c and c.offset then -- the overhand grip led the hand: it goes on leading it, from where it let go
+            local o = c.offset
+            f.start = { o[1] * f.dx + o[2] * f.dy, o[1] * f.dy - o[2] * f.dx, o[3] }
+        end
+        Grip.following = f
+        Grip.follow(ped)
+        note(string.format("release: clip %s of the way through after %.2f s; %s",
+            if f.phase then string.format("%.2f", f.phase) else tostring(clip_at), f.since,
+            if c and c.offset then string.format("palm %.2f m from the head, %.2f m ahead of the shoulder, backswing after drive %.2f m", c.height, c.ahead, c.reversal or 0) else "the clip's own arm"))
     end
     note(string.format("threw %s (%s), %.0f m to the aim point%s%s", name_of(weapon), if kept then "yours" .. (if id then "" else ", no id for it") elseif yours then "yours" else "not yours",
         dist(px, py, pz, tx, ty, tz), if aimed then (if in_vehicle(aimed) then ", at someone in or on a vehicle" else ", at someone")
@@ -2471,6 +2701,71 @@ local function style_of(ped: string): (string, string)
     return s.dict, s.clip
 end
 
+-- The sports clip supplies the swing. Keep the fingers around the gun until the existing release test fires.
+if vise.events and vise.events.on then
+    vise.events.on("slide:grip", function(gun: any)
+        Grip.slideGun = if type(gun) == "number" then gun else 0
+        Grip.expires = now() + 3
+    end)
+    -- Slide says when its whip gets to the point of letting go: it goes by the game's time, this script by the clock less
+    -- slow motion, and the two drift apart in Focus. It says first that it guides the arm (slide:toss_taken, at once);
+    -- without that the throw goes after toss, as before, and with it but no word after toss + 0.4 s.
+    vise.events.on("slide:toss_taken", function(gun: any)
+        Grip.taken = gun
+    end)
+    vise.events.on("slide:let_go", function(gun: any)
+        local w = windup
+        if w and w.toss and w.weapon == gun then
+            w.let_go = true
+        end
+    end)
+end
+
+-- true: a throw takes the arms; false: given back; { released = true, gun = ... }: given back, the weapon has just left the
+-- hand (Slide follows through then: the game may say for some frames that the gun is still in your hand).
+function Grip.signal(active: any)
+    if vise.events and vise.events.emit then
+        pcall(vise.events.emit, "weapon_throw:windup", active)
+    end
+end
+
+function Grip.open(w: Windup)
+    if w.grip and exists(w.owner) then
+        -- The fingers open as the weapon leaves them. A stop takes the rate, 1 / seconds: 0.065 here held them shut for
+        -- most of a second after the throw.
+        anim("stop", w.owner, Grip.dict, Grip.clip, 1 / 0.065)
+    end
+    w.grip = nil
+end
+function Grip.finish()
+    local w = windup
+    if w then
+        windup = nil
+        Grip.open(w)
+        Grip.signal(false)
+    end
+end
+
+-- Start the finger clip only after the primary swing is visible. The slide
+-- needs the primary slot itself, so a low throw uses only the arms swing.
+function Grip.close(w: Windup, since: number)
+    if not w.layered or not w.seen or w.checkedGrip then return end
+    if w.grip == nil then
+        local r = anim("play", w.owner, Grip.dict, Grip.clip, {
+            weight = 0.98, loop = true, blend_in = 0.055, blend_out = 0.065,
+            filter = "rightarm_nospine_filter", secondary_flags = 1,
+            duration_ms = math.ceil(1000 * math.max(SWING_MAX_S, cfg.let_go) / cfg.anim_rate) + 250,
+        })
+        w.grip = type(r) == "table" and (r.status == "playing" or r.status == "queued")
+        if not w.grip then log_once("throw grip unavailable") end
+    elseif w.grip and since >= 0.13 then
+        w.checkedGrip = true
+        local swing = call("ENTITY::IS_ENTITY_PLAYING_ANIM", "h,u32,u32,i32->b", w.owner, vise.joaat(w.dict), vise.joaat(w.clip), 3)
+        local grip = call("ENTITY::IS_ENTITY_PLAYING_ANIM", "h,u32,u32,i32->b", w.owner, vise.joaat(Grip.dict), vise.joaat(Grip.clip), 3)
+        note("throw grip " .. tostring(grip) .. ", primary swing " .. tostring(swing))
+        if swing == false then Grip.open(w) end -- never rewind the throw
+    end
+end
 local function start_throw(ped: string)
     local weapon = held_weapon(ped)
     if weapon == 0 or weapon == UNARMED then
@@ -2500,7 +2795,23 @@ local function start_throw(ped: string)
     Dent.prepare(ped)
     local dict, clip = style_of(ped)
     local _, rz = camera_angles()
+    local firearm = GUN_SOUNDS[weapon] ~= nil and call("WEAPON::GET_WEAPONTYPE_GROUP", "u32->u32", weapon) ~= vise.joaat("GROUP_MELEE")
+    if firearm and anim("has_dict_loaded", Grip.dict) ~= true then
+        anim("request_dict", Grip.dict)
+    end
+    local toss = nil
+    if firearm and weapon == Grip.slideGun and now() < Grip.expires and vise.events and vise.events.emit then
+        local duration = (if cfg.let_go > 0 then cfg.let_go else 0.86) / cfg.anim_rate
+        Grip.taken = nil
+        local ok, count = pcall(vise.events.emit, "weapon_throw:windup", { gun = weapon, duration = duration })
+        if ok and type(count) == "number" and count > 0 then
+            toss = duration
+            Grip.slideGun = 0
+        end
+    end
+    if not toss then Grip.signal(true) end
     windup = {
+        owner = ped, firearm = firearm, toss = toss, led = toss ~= nil and Grip.taken == weapon,
         weapon = weapon, at = now(), playing = false, dict = dict, clip = clip, dx = -math.sin(rz), dy = math.cos(rz),
         f = nil, low = 9, vmax = 0, path = {}, hx = nil, hy = 0, hz = 0,
     }
@@ -2562,7 +2873,28 @@ local function update_windup(ped: string, dt: number)
     if not w then
         return
     end
-    local off = Dent.face(ped, w.dx, w.dy, 14 * dt) -- half a turn takes 0.22 s
+    if w.owner ~= ped or held_weapon(ped) ~= w.weapon then
+        Grip.finish()
+        return
+    end
+    if w.toss then
+        -- Slide is already guiding the hand. Starting a sports clip here
+        -- replaces its grip and brings the rifle across the character's face.
+        if w.let_go or now() - w.at >= w.toss + (if w.led then 0.4 else 0) then
+            w.hx, w.hy, w.hz = bone_at(ped, Grip.hand)
+            windup = nil -- Grip.finish(), but Slide is told only after the throw: whether it left the hand
+            Grip.open(w)
+            note(string.format("slide sidearm release after %.2f s (%s), palm sampled %s", now() - w.at,
+                if w.let_go then "when Slide's whip got there" elseif w.led then "Slide said nothing" else "Slide doesn't guide this one",
+                tostring(w.hx ~= nil)))
+            local before = kit
+            release(ped, w.weapon, w)
+            local thrown = kit ~= nil and kit ~= before and kit.thrown == w.weapon
+            Grip.signal(if thrown then { released = true, gun = w.weapon } else false)
+        end
+        return
+    end
+    local off = Dent.face(ped, w.dx, w.dy, math.min(10, 3 + 60*(now()-w.at)) * dt)
     if not w.off then
         w.off = off
     end
@@ -2571,11 +2903,14 @@ local function update_windup(ped: string, dt: number)
             local _, _, pz = coords(ped)
             local hx, _, hz = bone_at(ped, HIPS)
             w.down = not w.plain and pz ~= nil and hx ~= nil and hz < pz - 0.4
+            w.overhand = w.firearm and not w.down and not w.plain and cfg.style <= 2 and cfg.let_go == 0
+            w.layered = w.firearm and not w.down and not w.plain and anim("has_dict_loaded", Grip.dict) == true
             local upper = if w.down then nil else true -- that one would stand you up
-            local r = anim("play", ped, w.dict, w.clip, {
-                upper_body = upper, secondary = upper, filter = if upper then nil else "botharms_nospine_filter", blend_in = 0.08, blend_out = 0.2, rate = cfg.anim_rate,
-                secondary_flags = if w.plain then nil else 1, -- the game's second place: on top of what your body does
-            })
+            w.opts = {
+                upper_body = upper, secondary = if w.layered then nil else upper, filter = if upper then nil else "botharms_nospine_filter", blend_in = if w.layered then 0.13 else 0.08, blend_out = 0.2, rate = cfg.anim_rate,
+                secondary_flags = if w.plain or w.layered then nil else 1, -- the game's second place: on top of what your body does
+            }
+            local r = anim("play", ped, w.dict, w.clip, table.clone(w.opts)) -- kept: the follow-through may start it again
             local status = if type(r) == "table" then r.status else "none"
             log_once("animation " .. w.dict .. ": " .. tostring(status))
             if status == "playing" or status == "queued" then
@@ -2587,7 +2922,7 @@ local function update_windup(ped: string, dt: number)
         else
             log_once("animation " .. w.dict .. ": not loaded in time")
         end
-        windup = nil
+        Grip.finish()
         release(ped, w.weapon, nil) -- no animation, but the throw still happens
         return
     end
@@ -2601,18 +2936,24 @@ local function update_windup(ped: string, dt: number)
         end
     end
     local swung = arm_let_go(ped, w, dt)
+    local high = Grip.sweep(ped,w,since*cfg.anim_rate)
     local longest = if #w.path > 0 then SWING_MAX_S else BLIND_MAX_S
     local go = if cfg.let_go > 0 then since >= cfg.let_go / cfg.anim_rate else swung or since >= longest / cfg.anim_rate
+    if high ~= nil then
+        go = high or since*cfg.anim_rate >= 1.06
+    end
     local turns = since < 0.35 or off < (w.off or 0) - 0.15 -- something else may hold your body: no use to wait then
     if go and off > 0.6 and since < 0.8 and turns then
         go = false -- not facing it yet
     end
     if go then
-        windup = nil
+        Grip.finish()
         note(string.format("let go after %.2f s (%s), arm up to %.1f m/s%s", since,
-            (if cfg.let_go > 0 then "your setting" elseif swung then "the arm swung" else "the arm didn't swing") .. (if w.down then ", arms only" else ""), w.vmax,
+            (if cfg.let_go > 0 then "your setting" elseif high then "palm above head" elseif swung then "the arm swung" else "the arm didn't swing") .. (if w.down then ", arms only" else ""), w.vmax,
             if (w.off or 0) > 0.6 then string.format(", you faced %.0f degrees away at first, %.0f now", math.deg(w.off or 0), math.deg(off)) else ""))
         release(ped, w.weapon, w)
+    else
+        Grip.close(w, since)
     end
 end
 
@@ -3520,7 +3861,7 @@ local function strike(ped: string, t: Thrown, who: string)
     t.hit = true
     local lay = Body.lies(who)
     Slow.hit()
-    t.was = if t.straight then (if t.gone <= t.reach then cfg.speed else t.sp) else math.max(t.speed, 1)
+    t.was = if t.straight then (if t.gone <= t.reach then t.v0 or cfg.speed else t.sp) else math.max(t.speed, 1)
     if t.straight then
         end_straight(t)
     end
@@ -3549,7 +3890,7 @@ local function strike(ped: string, t: Thrown, who: string)
     local dx, dy = t.vx / flat, t.vy / flat
     local before, damage = health(who), if head then cfg.damage_head else cfg.damage
     damage = math.floor(damage * times(t.weapon, cfg.big_damage) + 0.5)
-    local strong = if t.was then math.clamp(t.was / cfg.speed, 0.2, 1) ^ 2 else 1
+    local strong = if t.was then math.clamp(t.was / (t.v0 or cfg.speed), 0.2, 1) ^ 2 else 1 -- slower than it left the hand
     damage = math.floor(damage * (0.4 + 0.6 * strong) + 0.5)
     local kind = call("ENTITY::GET_ENTITY_POPULATION_TYPE", "h->u32", who) or 0
     local person = call("PERSCHAR::_GET_PERSCHAR_INFO_HASH", "h->u32", who)
@@ -3931,8 +4272,22 @@ local function update(ped: string, t: Thrown, dt: number): boolean
         return true
     end
     if not t.launched then
+        if Grip.defer(t) then
+            if age<=0 then return true end
+            if call("ENTITY::IS_ENTITY_ATTACHED","h->b",t.h)==true then
+                if age<0.15 then return true end
+                note("drop stayed attached, cancelled launch")
+                return false
+            end
+        end
+        local palm=t.palm
+        x,y,z = Grip.origin(ped,t,x,y,z)
         launch(ped, t, x, y, z)
-        note(string.format("%s was in the world only after %.2f s", name_of(t.weapon), age))
+        if palm then
+            note(string.format("%s launched after %.3f s, %.2f m from release palm",name_of(t.weapon),age,dist(x,y,z,palm[1],palm[2],palm[3])))
+        else
+            note(string.format("%s was in the world only after %.2f s", name_of(t.weapon), age))
+        end
         return true
     end
     if not t.landed then
@@ -3957,12 +4312,28 @@ local function update(ped: string, t: Thrown, dt: number): boolean
         end
         calm_down(t, x, y, z, dt)
         local vz = (z - t.z) / math.max(dt, 0.001)
+        do
+            local pt = t :: any
+            pt.path = pt.path or {}
+            pt.z0 = pt.z0 or z
+            if #pt.path < 110 then
+                local rx, ry, rz = call("ENTITY::GET_ENTITY_VELOCITY", "h,i32->v3", t.h, -1)
+                table.insert(pt.path, string.format("%d%s:%.2f/%.1f/%.1f%s", math.floor(age * 1000), if t.hit then "h" elseif t.straight then "s" elseif t.calm then "c" else "", z - pt.z0, vz, moved,
+                    if type(rx) == "number" and math.abs(math.sqrt(rx * rx + ry * ry + rz * rz) - moved) > 1 then string.format("(%.1f)", math.sqrt(rx * rx + ry * ry + rz * rz)) else ""))
+            end
+        end
         t.vzp = vz
         t.rest = if moved < 0.4 and (t.hung or 0) <= 0 then t.rest + dt else 0.0
         t.speed = moved
         t.top = math.max(t.top or 0, moved)
         if t.rest > 0.3 or age > 10.0 then
             t.landed = true
+            do
+                local pt = t :: any
+                for i = 1, math.min(#(pt.path or {}), 40), 10 do
+                    note("path ms:height/down/speed " .. table.concat(pt.path, " ", i, math.min(i + 9, #pt.path)))
+                end
+            end
             note(string.format("%s landed after %.1f s, top speed %.0f m/s, %d impacts, %s, %d people checked", name_of(t.weapon), age,
                 t.top or 0, t.impacts, if t.closest then string.format("%.1f m from the nearest person", t.closest) else "nobody near its path",
                 if t.people then #t.people else 0))
@@ -4508,7 +4879,7 @@ local function frame(dt: number)
     end
     local ped = call("PLAYER::PLAYER_PED_ID", "->h")
     if not valid(ped) or call("ENTITY::IS_ENTITY_DEAD", "h->b", ped) == true then
-        windup = nil
+        Grip.finish()
         Dent.hold(true)
         Time.Load.open()
         for _, t in state.thrown do
@@ -4564,7 +4935,7 @@ local function frame(dt: number)
     end
     local px, py, pz = coords(ped)
     if not px or in_vehicle(ped) then
-        windup = nil
+        Grip.finish()
         if px then
             update_owed(ped, false, true) -- the time goes on while you drive
         end
@@ -4584,14 +4955,17 @@ local function frame(dt: number)
         end
     end
     if not cfg.enabled then
-        windup = nil
+        Grip.finish()
         return
     end
     local aiming = vise.input.is_down("RMB") or vise.input.pad_is_down("LT")
     if aiming and not Time.aimed and cfg.anim and vise.anim then
+        anim("request_dict", Grip.dict)
         anim("request_dict", (style_of(ped))) -- loaded while you aim, so the throw starts at once
     end
     Time.aimed = aiming
+    if (pressed or picking) and Grip.following then Grip.end_follow("cut short by a new move", true) end
+    Grip.follow(ped)
     if windup then
         update_windup(ped, dt)
     elseif pressed and aiming then
@@ -4821,6 +5195,7 @@ end)
 
 vise.on_unload(function(reason: string)
     if reason ~= "shutdown" then
+        pcall(Grip.finish)
         pcall(update_sounds, true)
         pcall(Time.Load.open)
         pcall(Cabin.unload)
@@ -4844,4 +5219,4 @@ vise.on_unload(function(reason: string)
     end
 end)
 
-vise.log("weapon_throw 0.39.1: hold aim and press " .. cfg.throw_key .. " to throw")
+vise.log("weapon_throw 0.41.3: hold aim and press " .. cfg.throw_key .. " to throw")
