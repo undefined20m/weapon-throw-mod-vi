@@ -1,4 +1,4 @@
--- Weapon Throw 0.41.4 for GTA VI (game build 1.0.2.1), a Luau script for VISE 0.9.0 or newer.
+-- Weapon Throw 0.41.5 for GTA VI (game build 1.0.2.1), a Luau script for VISE 0.9.0 or newer.
 -- MIT licence, see weapon_throw/LICENSE.txt. The table of weapon names comes from Kerosene (MIT), see the same file.
 --
 --   Hold aim (right click / LT) and press T : throw the gun, bat or tool in your hands.
@@ -5278,4 +5278,4 @@ vise.on_unload(function(reason: string)
     end
 end)
 
-vise.log("weapon_throw 0.41.4: hold aim and press " .. cfg.throw_key .. " to throw")
+vise.log("weapon_throw 0.41.5: hold aim and press " .. cfg.throw_key .. " to throw")

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.41.5
+
+This is a compatibility update. Throwing, controls and settings work the same as in 0.41.4.
+
+- Loads without errors on VISE 0.9.7, and passes our automated slide-throw tests with Slide and Shootdodge 0.36.70.
+- **PlayStation controllers:** if yours does nothing in the mod, update VISE to 0.9.7. VISE 0.9.0 can miss controllers that VODKA passes to the game itself, such as the DualSense. In our test, VISE 0.9.7 detected a controller that 0.9.0 missed. We have not tested with a real DualSense, so please report whether yours works.
+
 ## 0.41.4
 
 - **Choose your throw button in the VISE menu.** Open **F4 or Insert → Extensions & Custom Menus → Weapon Throw** and pick a button. Xbox and PlayStation labels appear together, and the current choice is marked **[selected]**. Hold **LT / L2** and press your button to throw.

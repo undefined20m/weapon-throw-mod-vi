@@ -1,13 +1,13 @@
 # Weapon Throw for GTA VI
 
-Throw the gun, bat or tool in your hands at people, windows and cars. A story mode mod, written as a Luau script for [VISE](https://github.com/letilav0/VISE). Version 0.41.4.
+Throw the gun, bat or tool in your hands at people, windows and cars. A story mode mod, written as a Luau script for [VISE](https://github.com/letilav0/VISE). Version 0.41.5.
 
 It uses only the game's own animations and sounds, and changes no game files.
 
 ## What you need
 
 - Game build 1.0.2.1
-- [VISE](https://github.com/letilav0/VISE) 0.9.0 or newer. 0.9.0 is the version it was tested with.
+- [VISE](https://github.com/letilav0/VISE) 0.9.0 or newer. 0.9.7 is recommended, and needed for some controllers. Throwing was tested with 0.9.0. The mod also loads on 0.9.7.
 - A runner that VISE supports. It was tested with VODKA 0.8.1 only.
 
 For single player only.
@@ -159,7 +159,7 @@ For the slide throw animation, leave **Aim and shoot during it** and **The gun p
 ## Known limits
 
 - Some picked-up guns, including the Klose K17, can leave the hand without a visible arm swing during a slide. With detailed Slide logging enabled, look for “throw arm not guided” in `vise.log`.
-
+- Some PlayStation controllers are not detected on older VISE versions. Update VISE to 0.9.7.
 - Another game build can break the mod, because it calls the game's functions directly.
 
 ## Something doesn't work?
@@ -173,7 +173,7 @@ For the slide throw animation, leave **Aim and shoot during it** and **The gun p
 - [VISE](https://github.com/letilav0/VISE) by letilav0, which runs the script.
 - [Kerosene](https://github.com/ACDevkit/Kerosene) by ACDevkit and contributors: the table of weapon names. See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
-My other mod, [Slide](https://github.com/undefined20m/slide-mod-vi), works alongside this one. Neither needs the other.
+My other mod, [Slide and Shootdodge](https://github.com/undefined20m/slide-mod-vi), works alongside this one. Neither needs the other.
 
 ## Licence
 

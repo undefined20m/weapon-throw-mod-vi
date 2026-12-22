@@ -1,6 +1,8 @@
-Weapon Throw 0.41.4 for GTA VI (game build 1.0.2.1)
+Weapon Throw 0.41.5 for GTA VI (game build 1.0.2.1)
 
 Needs VISE 0.9.0 or newer. Single player only.
+VISE 0.9.7 is recommended. If a PlayStation controller does nothing,
+update VISE first.
 
 INSTALL
 Close the game and copy the "scripts" folder into your runner folder, the one
