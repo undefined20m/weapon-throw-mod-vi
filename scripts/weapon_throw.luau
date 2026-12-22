@@ -1,4 +1,4 @@
--- Weapon Throw 0.41.3 for GTA VI (game build 1.0.2.1), a Luau script for VISE 0.9.0 or newer.
+-- Weapon Throw 0.41.4 for GTA VI (game build 1.0.2.1), a Luau script for VISE 0.9.0 or newer.
 -- MIT licence, see weapon_throw/LICENSE.txt. The table of weapon names comes from Kerosene (MIT), see the same file.
 --
 --   Hold aim (right click / LT) and press T : throw the gun, bat or tool in your hands.
@@ -5050,7 +5050,66 @@ local function draw_all(dt: number)
     Draw.end_frame()
 end
 
+-- Use the same stored indices as the floating window. LT/RT aim and fire,
+-- and LB remains available for pickup even when the throw button is off.
+local Controller: any = { nextPoll = 0, names = {
+    A="A / Cross", B="B / Circle", X="X / Square", Y="Y / Triangle",
+    RB="RB / R1", LS="LS / L3", RS="RS / R3",
+} }
+function Controller.refresh()
+    local page = Controller.page
+    page:set_toggle("enabled", cfg.enabled)
+    if Controller.selected ~= cfg.throw_pad then
+        for i, button in PAD_BUTTONS do
+            local label = if button == "off" then "Off (keyboard only)"
+                else "Throw   " .. (Controller.names[button] or button:gsub("DPAD_", "D-pad "))
+            page:set_label("pad_" .. button, label .. (if i == cfg.throw_pad then "  [selected]" else ""))
+        end
+        Controller.selected = cfg.throw_pad
+    end
+    if Controller.bridge:is_dirty() and not Controller.bridge:sync(false) then
+        Controller.nextPoll = vise.time.clock() + 2
+        log_once("VISE could not publish the Weapon Throw menu")
+    end
+end
+function Controller.register()
+    if not vise.menu or not vise.menu.sync or not vise.menu.poll_cmd then return end
+    local bridge = require("menu_bridge").new()
+    local page = bridge:add_menu("weapon_throw", "Weapon Throw", "Hold LT / L2 and press the selected button to throw. Pick up with LB / L1.")
+    page:add_toggle("enabled", "Enable Weapon Throw", "Turn the mod on or off.", cfg.enabled, function(on: boolean)
+        cfg.enabled = on
+        cfg_changed = now()
+    end)
+    for i, button in PAD_BUTTONS do
+        page:add_action("pad_" .. button, button, if i == 1 then "Keep the keyboard throw key."
+            else "Hold LT / L2 and press this button to throw. The keyboard binding stays active.",
+            function()
+                cfg.throw_pad = i
+                cfg_changed = now()
+                -- Do not turn the menu's accept press into a throw.
+                catching = { till = vise.time.clock() + 0.5 }
+            end)
+    end
+    Controller.page, Controller.bridge = page, bridge
+    Controller.refresh()
+end
+function Controller.poll()
+    local t = vise.time.clock()
+    if t < Controller.nextPoll then return end
+    Controller.nextPoll = t + 0.05
+    Controller.bridge:poll()
+    Controller.refresh()
+end
+if not pcall(Controller.register) then
+    Controller.bridge = nil
+    log_once("Weapon Throw extension unavailable, check scripts/lib/menu_bridge.luau")
+end
+
 vise.on_tick(function(dt: number)
+    if Controller.bridge and not pcall(Controller.poll) then
+        Controller.bridge = nil
+        log_once("Weapon Throw menu stopped responding. Use the floating settings window.")
+    end
     if not vise.native.available() then
         return
     end
@@ -5219,4 +5278,4 @@ vise.on_unload(function(reason: string)
     end
 end)
 
-vise.log("weapon_throw 0.41.3: hold aim and press " .. cfg.throw_key .. " to throw")
+vise.log("weapon_throw 0.41.4: hold aim and press " .. cfg.throw_key .. " to throw")

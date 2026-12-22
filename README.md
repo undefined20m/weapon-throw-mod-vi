@@ -1,6 +1,6 @@
 # Weapon Throw for GTA VI
 
-Throw the gun, bat or tool in your hands at people, windows and cars. A story mode mod, written as a Luau script for [VISE](https://github.com/letilav0/VISE). Version 0.41.3.
+Throw the gun, bat or tool in your hands at people, windows and cars. A story mode mod, written as a Luau script for [VISE](https://github.com/letilav0/VISE). Version 0.41.4.
 
 It uses only the game's own animations and sounds, and changes no game files.
 
@@ -38,7 +38,9 @@ To update, copy the new files over the old ones. Your settings are kept.
 | Throw | Hold right click, press **T** | Hold LT and press a button you choose in the menu (off at first) |
 | Pick up a thrown weapon | **Tab**, next to it | LB, next to it |
 
-Open the VISE menu (F4 or Insert) for the settings. Changes apply at once.
+Open **F4 or Insert → Extensions & Custom Menus → Weapon Throw** and choose a button. Hold **LT / L2** and press it to throw. **Off** keeps keyboard throwing enabled. Pick up with **LB / L1**. Existing bindings carry over.
+
+The floating **Weapon Throw** window has the same binding and all other settings.
 
 To change a key, click it under **Keys** in the menu and press the new one. Esc leaves it as it was. Controller buttons work the same way. The keys for walking, the mouse buttons for aiming and shooting, and the keys that open the menu can't be chosen.
 

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.41.4
+
+- **Choose your throw button in the VISE menu.** Open **F4 or Insert → Extensions & Custom Menus → Weapon Throw** and pick a button. Xbox and PlayStation labels appear together, and the current choice is marked **[selected]**. Hold **LT / L2** and press your button to throw.
+- **Off (keyboard only)** turns off controller throwing and keeps your keyboard key.
+- The same page has a switch that turns the mod on or off.
+- Your choice stays in sync with the floating **Weapon Throw** window, which still has all the other settings.
+- The press that picks a button in the menu does not throw your weapon.
+- Existing bindings and settings carry over.
+
 ## 0.41.3
 
 - Thrown weapons arc down toward the aim point. A throw at someone in a vehicle still travels straight through the window.
